@@ -320,6 +320,18 @@ class WindowTests(unittest.TestCase):
         except Exception:  # noqa: BLE001 - 이미 닫혔으면 그대로 둔다.
             pass
 
+    def test_table_columns_follow_display_scaling(self):
+        # 150% 배율에서 결과 표의 '미채택'·'저자(원문 순서)'가 잘렸다(0.2.0). 칸 폭에 화면 배율을 곱한다.
+        from tkinter import ttk
+
+        from pubfinder.desktop.window import set_columns
+
+        self.root.tk.call("tk", "scaling", 1.5 * 96 / 72)
+        tree = ttk.Treeview(self.root, columns=("result",), show="tree headings")
+        set_columns(tree, (("#0", "항목", 128, False), ("result", "결과", 76, False)), fixed_min=True)
+        self.assertEqual((tree.column("#0", "width"), tree.column("result", "width")), (192, 114))
+        self.assertEqual(tree.column("result", "minwidth"), 114)
+
     def test_search_through_window_with_run_loop(self):
         """창의 조사 시작 버튼부터 결과 표까지. 이벤트 고리는 실제 창과 같은 run_loop다."""
         from pubfinder.desktop.window import App, run_loop

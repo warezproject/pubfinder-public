@@ -46,7 +46,7 @@ GUIDE = """pubfinder 처음 쓰는 법
 
 1. Aside를 설치하고 로그인한 뒤, Aside 앱 설정에서 조사에 쓸 모델 공급자를 연결한다.
    Aside CLI도 로그인한다(PowerShell에서 aside login 뒤 Aside 앱 Settings > Account > Devices에서 승인).
-   이 판(0.3.0)은 Aside 2.x에 맞췄다. aside --version이 1.로 시작하면 aside update로 올린다.
+   0.3.0부터 Aside 2.x에 맞췄다. aside --version이 1.로 시작하면 aside update로 올린다.
 2. 이 폴더의 pubfinder.exe를 더블클릭한다.
    처음 실행할 때 Windows의 PC 보호 화면이 뜨면 추가 정보를 누르고 실행을 누른다.
 3. pubfinder 창이 뜬다. 설정 탭에서 모델을 확인하고 추론 강도를 골라 저장한 뒤 점검을 누른다.

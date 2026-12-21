@@ -54,6 +54,24 @@ def setup_style(root: tk.Tk) -> None:
     style.configure("Treeview", rowheight=base.metrics("linespace") + 8)
 
 
+def scale_of(widget: tk.Misc) -> float:
+    """화면 배율(96dpi = 1.0). 표 칸 폭처럼 픽셀로 정한 크기에 곱한다."""
+    try:
+        return max(1.0, float(widget.tk.call("tk", "scaling")) / (96 / 72))
+    except (tk.TclError, ValueError):
+        return 1.0
+
+
+def set_columns(tree: ttk.Treeview, columns: tuple[tuple[str, str, int, bool], ...], fixed_min: bool = False) -> None:
+    """표 칸 제목과 폭. 폭은 96dpi 기준 픽셀이라 화면 배율을 곱한다(150%에서 '미채택'이 잘렸다)."""
+    scale = scale_of(tree)
+    for column, text, width, stretch in columns:
+        width = round(width * scale)
+        least = width if fixed_min and not stretch else round((120 if fixed_min else 40) * scale)
+        tree.heading(column, text=text, anchor="w")
+        tree.column(column, width=width, minwidth=least, stretch=stretch, anchor="w")
+
+
 class ReadOnlyText(tk.Text):
     """줄바꿈되는 읽기 전용 글 상자. 글을 골라 복사할 수 있다."""
 
@@ -168,10 +186,8 @@ class ResultView(ttk.Frame):
         self.tree = ttk.Treeview(body, columns=("result", "value", "evidence"), show="tree headings",
                                  selectmode="browse", height=6)
         # 값 칸만 늘고 줄어든다. 처음 폭의 합을 좁은 창(한 건 조사 탭 오른쪽)보다 작게 둬 근거 칸이 잘리지 않게 한다.
-        for column, text, width, stretch in (("#0", "항목", 110, False), ("result", "결과", 72, False),
-                                             ("value", "값 / 사유", 240, True), ("evidence", "근거", 90, False)):
-            self.tree.heading(column, text=text, anchor="w")
-            self.tree.column(column, width=width, minwidth=width if not stretch else 120, stretch=stretch, anchor="w")
+        set_columns(self.tree, (("#0", "항목", 128, False), ("result", "결과", 76, False),
+                                ("value", "값 / 사유", 240, True), ("evidence", "근거", 90, False)), fixed_min=True)
         self.tree.tag_configure("adopted", foreground=COLORS["ok"])
         self.tree.tag_configure("not", foreground=COLORS["muted"])
         scroll = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
@@ -467,11 +483,9 @@ class BatchTab(ttk.Frame):
         body.pack(fill="both", expand=True)
         self.tree = ttk.Treeview(body, columns=("title", "venue", "state", "date", "adopted"), show="tree headings",
                                  selectmode="browse", height=6)
-        for column, text, width, stretch in (("#0", "#", 50, False), ("title", "논문명", 380, True),
-                                             ("venue", "학술대회", 180, True), ("state", "진행", 220, True),
-                                             ("date", "발표일", 100, False), ("adopted", "채택", 60, False)):
-            self.tree.heading(column, text=text, anchor="w")
-            self.tree.column(column, width=width, minwidth=40, stretch=stretch, anchor="w")
+        set_columns(self.tree, (("#0", "#", 50, False), ("title", "논문명", 380, True),
+                                ("venue", "학술대회", 180, True), ("state", "진행", 220, True),
+                                ("date", "발표일", 100, False), ("adopted", "채택", 60, False)))
         scroll = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -615,11 +629,9 @@ class ResultsTab(ttk.Frame):
         body.pack(fill="both", expand=True, pady=(8, 0))
         self.tree = ttk.Treeview(body, columns=("time", "title", "venue", "status", "date", "adopted"), show="headings",
                                  selectmode="extended", height=5)
-        for column, text, width, stretch in (("time", "조사 시각", 130, False), ("title", "논문명", 380, True),
-                                             ("venue", "학술대회", 180, True), ("status", "상태", 100, False),
-                                             ("date", "발표일", 100, False), ("adopted", "채택", 60, False)):
-            self.tree.heading(column, text=text, anchor="w")
-            self.tree.column(column, width=width, minwidth=40, stretch=stretch, anchor="w")
+        set_columns(self.tree, (("time", "조사 시각", 130, False), ("title", "논문명", 380, True),
+                                ("venue", "학술대회", 180, True), ("status", "상태", 100, False),
+                                ("date", "발표일", 100, False), ("adopted", "채택", 60, False)))
         scroll = ttk.Scrollbar(body, orient="vertical", command=self.tree.yview)
         self.tree.configure(yscrollcommand=scroll.set)
         self.tree.pack(side="left", fill="both", expand=True)
@@ -875,7 +887,7 @@ class App:
         self.closing = False
         self._closed = threading.Event()
         root.title(WINDOW_TITLE)
-        scale = float(root.tk.call("tk", "scaling")) / (96 / 72)
+        scale = scale_of(root)
         root.geometry(f"{int(1180 * scale)}x{int(780 * scale)}")
         root.minsize(int(960 * scale), int(640 * scale))
         setup_style(root)
