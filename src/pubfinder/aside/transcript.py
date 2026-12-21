@@ -1,4 +1,9 @@
-"""세션 기록(messages.jsonl) 요약과 실패 분류. 결과 파일이 없을 때 왜 없는지 가르는 데 쓴다."""
+"""세션 기록 요약과 실패 분류. 결과 파일이 없을 때 왜 없는지 가르는 데 쓴다.
+
+Aside 1.x는 세션 폴더에 `messages.jsonl`을 남겼다(`summarize`). Aside 2.x(2026-12 확인, CLI 2.26.1220.1820)의
+`aside exec` 세션은 저장하지 않는 세션(ephemeral)이라 이 파일이 없다. 2.x에서는 `aside session inspect --json`
+(상태·모델·마지막 답·오류)과 계정 DB의 턴 기록(모델·사용량)을 합쳐 같은 꼴로 요약한다(`summarize_session`).
+"""
 
 from __future__ import annotations
 
@@ -25,6 +30,9 @@ _AUTH_RE = re.compile(
 _CREDIT_RE = re.compile(
     r"credit[\s_-]*balance.{0,40}too[\s_-]*low|out of credits?\b|insufficient[\s_-]*(?:quota|credits?|balance)|"
     r"purchase (?:more )?credits", re.IGNORECASE)
+# Aside CLI 2.x와 아직 1.x인 데몬이 함께 돌면 탭 연결은 되는데 조사 세션의 웹소켓이 열리지 않는다(2026-12-07 관측).
+# 공급자 문제가 아니므로 대체 모델로 바꾸지 않고 Aside 앱을 다시 켜라고 안내한다.
+SESSION_CONNECTION_ERROR = "failed to connect chat websocket"
 # 세션을 시작하지 못한 `aside exec`가 표준출력에 남기는 오류 줄(` • Error <문구>`).
 _EXEC_ERROR_LINE = re.compile(r"^\s*(?:•\s*)?Error\s+(\S.*)$", re.MULTILINE)
 NO_MODEL_WORK = "session_ended_without_model_work"
@@ -43,6 +51,8 @@ def read_text(path: Path) -> str:
 
 def error_kind(messages: list[str]) -> str:
     text = " ".join(messages)
+    if SESSION_CONNECTION_ERROR in text.lower():
+        return "session_connection"
     if _USAGE_LIMIT_RE.search(text) or _CREDIT_RE.search(text):
         return "usage_limit"
     if _AUTH_RE.search(text):
@@ -92,6 +102,9 @@ def provider_message(text: str) -> str:
 
 def _no_model_work(summary: dict[str, Any]) -> bool:
     usage = summary.get("usage") if isinstance(summary.get("usage"), dict) else {}
+    if usage.get("total_tokens") is None and summary.get("source") == "session_inspect":
+        # 2.x에서 턴 기록을 읽지 못해 토큰 수를 모른다. 답도 도구 호출도 없으면 일하지 않은 것으로 본다.
+        return not summary.get("tool_calls") and not str(summary.get("final_text") or "").strip()
     try:
         tokens = int(usage.get("total_tokens") or 0)
     except (TypeError, ValueError):
@@ -102,19 +115,62 @@ def _no_model_work(summary: dict[str, Any]) -> bool:
 def is_start_failure(summary: dict[str, Any]) -> bool:
     """오류만 남기고 모델 토큰·도구 호출·최종 응답 없이 끝난 세션. 조사 시도가 아니라 기동 실패다."""
     errors = summary.get("errors") or []
-    if not errors or error_kind([str(item) for item in errors]) in {"usage_limit", "auth"}:
+    if not errors or error_kind([str(item) for item in errors]) in {"usage_limit", "auth", "session_connection"}:
         return False
     return _no_model_work(summary)
 
 
-def summarize(path: Path | None) -> dict[str, Any]:
-    """세션 기록에서 모델·사용량·오류·최종 응답·도구 호출 이름을 읽는다. 모르는 비용은 None이다."""
-    summary: dict[str, Any] = {
+def _empty(available: bool, source: str) -> dict[str, Any]:
+    return {
         "models": [], "providers": [],
         "usage": {"input": 0, "output": 0, "cache_read": 0, "total_tokens": 0, "cost_total": None},
         "errors": [], "error_kind": "", "final_text": "", "tool_calls": [], "finished": False,
-        "available": path is not None,
+        "available": available, "source": source,
     }
+
+
+def _add_usage(summary: dict[str, Any], usage: Any, costs: list[float]) -> None:
+    usage = usage if isinstance(usage, dict) else {}
+    for source, target in (("input", "input"), ("output", "output"), ("cacheRead", "cache_read"),
+                           ("totalTokens", "total_tokens")):
+        try:
+            summary["usage"][target] += int(usage.get(source) or 0)
+        except (TypeError, ValueError):
+            pass
+    cost = usage.get("cost")
+    if isinstance(cost, dict) and isinstance(cost.get("total"), (int, float)):
+        costs.append(float(cost["total"]))
+
+
+def _add_assistant(summary: dict[str, Any], item: dict, *, final_on_stop: bool = True) -> None:
+    """assistant 메시지 하나의 모델·오류·도구 호출·최종 응답을 요약에 더한다."""
+    for key, bucket in (("model", "models"), ("provider", "providers")):
+        value = str(item.get(key) or "")
+        if value and value not in summary[bucket]:
+            summary[bucket].append(value)
+    if item.get("stopReason") == "error" or item.get("errorMessage"):
+        summary["errors"].append(str(item.get("errorMessage") or "assistant_error")[:500])
+    for part in item.get("content") or []:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "toolCall":
+            summary["tool_calls"].append(str(part.get("name") or "")[:100])
+        elif part.get("type") == "text" and (item.get("stopReason") == "stop" or not final_on_stop):
+            summary["final_text"] = str(part.get("text") or "")
+
+
+def _settle(summary: dict[str, Any], costs: list[float]) -> dict[str, Any]:
+    if costs:
+        summary["usage"]["cost_total"] = round(sum(costs), 6)
+    summary["error_kind"] = "start_failed" if is_start_failure(summary) else error_kind(summary["errors"])
+    if summary["errors"]:
+        summary["finished"] = False
+    return summary
+
+
+def summarize(path: Path | None) -> dict[str, Any]:
+    """Aside 1.x 세션 기록(messages.jsonl)에서 모델·사용량·오류·최종 응답·도구 호출 이름을 읽는다. 모르는 비용은 None이다."""
+    summary = _empty(path is not None, "messages.jsonl")
     if path is None:
         return summary
     costs: list[float] = []
@@ -131,35 +187,58 @@ def summarize(path: Path | None) -> dict[str, Any]:
             continue
         if role != "assistant":
             continue
-        for key, bucket in (("model", "models"), ("provider", "providers")):
-            value = str(item.get(key) or "")
-            if value and value not in summary[bucket]:
-                summary[bucket].append(value)
-        usage = item.get("usage") if isinstance(item.get("usage"), dict) else {}
-        for source, target in (("input", "input"), ("output", "output"), ("cacheRead", "cache_read"),
-                               ("totalTokens", "total_tokens")):
-            try:
-                summary["usage"][target] += int(usage.get(source) or 0)
-            except (TypeError, ValueError):
-                pass
-        cost = usage.get("cost")
-        if isinstance(cost, dict) and isinstance(cost.get("total"), (int, float)):
-            costs.append(float(cost["total"]))
-        if item.get("stopReason") == "error" or item.get("errorMessage"):
-            summary["errors"].append(str(item.get("errorMessage") or "assistant_error")[:500])
-        for part in item.get("content") or []:
-            if not isinstance(part, dict):
-                continue
-            if part.get("type") == "toolCall":
-                summary["tool_calls"].append(str(part.get("name") or "")[:100])
-            elif part.get("type") == "text" and item.get("stopReason") == "stop":
-                summary["final_text"] = str(part.get("text") or "")
-    if costs:
-        summary["usage"]["cost_total"] = round(sum(costs), 6)
-    summary["error_kind"] = "start_failed" if is_start_failure(summary) else error_kind(summary["errors"])
-    if summary["errors"]:
-        summary["finished"] = False
-    return summary
+        _add_assistant(summary, item)
+        _add_usage(summary, item.get("usage"), costs)
+    return _settle(summary, costs)
+
+
+def _json_value(text: Any) -> Any:
+    if not isinstance(text, str) or not text.strip():
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return None
+
+
+def summarize_session(info: dict[str, Any] | None, turns: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Aside 2.x 세션을 `summarize`와 같은 꼴로 요약한다.
+
+    `info`는 `aside session inspect --json` 출력({"session", "answer", "error"}), `turns`는 계정 DB(`state.db`)의
+    `session_turns` 행(`final_assistant_message`, `token_usage`, `aborted_at`, `abort_reason`)이다. 둘 다 없으면
+    읽지 못한 것이다. 턴 기록을 못 읽으면 사용량은 모름(None)이고, 모델은 세션 설정의 모델을 쓴다.
+    """
+    summary = _empty(info is not None or turns is not None, "session_inspect")
+    costs: list[float] = []
+    if turns is None:
+        summary["usage"]["total_tokens"] = None
+    for turn in turns or []:
+        _add_usage(summary, _json_value(turn.get("token_usage")), costs)
+        messages = _json_value(turn.get("final_assistant_message"))
+        for item in messages if isinstance(messages, list) else [messages]:
+            if isinstance(item, dict) and item.get("role") == "assistant":
+                _add_assistant(summary, item, final_on_stop=False)
+        if turn.get("abort_reason"):
+            summary["errors"].append(f"aborted:{str(turn['abort_reason'])[:200]}")
+    session = (info or {}).get("session") if isinstance((info or {}).get("session"), dict) else {}
+    error = (info or {}).get("error")
+    if isinstance(error, str) and error.strip() and error.strip()[:500] not in summary["errors"]:
+        summary["errors"].append(error.strip()[:500])
+    elif isinstance(error, dict) and error:
+        summary["errors"].append(json.dumps(error, ensure_ascii=False)[:500])
+    answer = (info or {}).get("answer")
+    if isinstance(answer, str) and answer.strip():
+        summary["final_text"] = answer
+    model = session.get("model") if isinstance(session.get("model"), dict) else {}
+    if not summary["models"] and str(model.get("modelId") or "") and summary["final_text"].strip():
+        # 턴 기록이 없으면 세션 설정의 모델을 쓴다. Aside 2.x는 고른 모델만 쓴다(strictModelSelection).
+        summary["models"].append(str(model["modelId"]))
+        if model.get("provider"):
+            summary["providers"].append(str(model["provider"]))
+        summary["model_source"] = "session_settings"
+    summary["status"] = str(session.get("status") or "")
+    summary["finished"] = summary["status"] in {"idle", "completed"} and bool(summary["final_text"].strip())
+    return _settle(summary, costs)
 
 
 def model_verification(summary: dict[str, Any], requested: str) -> str:
@@ -199,6 +278,9 @@ def failure_status(record: dict, summary: dict) -> str:
     if out_of_credit(summary):
         # 화면이 충전·대체 모델 안내를 따로 보이도록 이유를 붙인다.
         return "research_unavailable:out_of_credit"
+    if summary.get("error_kind") == "session_connection":
+        # Aside 앱(데몬)과 CLI의 판이 달라 세션이 브라우저에 붙지 못했다. 앱을 다시 켜야 풀린다.
+        return "research_unavailable:session_connection"
     if record.get("termination") == "launch_failed" or summary.get("error_kind") in {"usage_limit", "auth"}:
         return "research_unavailable"
     if record.get("termination") in {"timeout", "cancelled", "deadline"}:

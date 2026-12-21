@@ -66,7 +66,7 @@ def load(path: str | Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
         return {}, {}
     file = Path(path)
     try:
-        data = tomllib.loads(file.read_text(encoding="utf-8"))
+        data = tomllib.loads(file.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise SettingsError(f"설정 파일이 없습니다: {file}") from exc
     except tomllib.TOMLDecodeError as exc:

@@ -185,10 +185,72 @@ class TranscriptTests(unittest.TestCase):
         self.assertEqual(summary["error_kind"], "start_failed")
         self.assertEqual(transcript.failure_status({"termination": "normal"}, summary), "research_not_started")
 
+    def test_session_connection_failure_is_its_own_kind(self):
+        summary = transcript.summarize_session(
+            {"session": {"status": "errored", "model": {"provider": "p", "modelId": "m"}}, "answer": None,
+             "error": "Failed to connect chat websocket"}, [])
+        self.assertEqual(summary["error_kind"], "session_connection")
+        self.assertEqual(transcript.provider_refusal(summary), "")
+        self.assertEqual(transcript.failure_status({"termination": "error"}, summary),
+                         "research_unavailable:session_connection")
+
+    def test_v2_session_summary_uses_turns_and_inspect(self):
+        turn = {"token_usage": json.dumps({"input": 6, "output": 297, "cacheRead": 25132, "totalTokens": 50830,
+                                           "cost": {"total": 0.0689827}}),
+                "final_assistant_message": json.dumps([{"role": "assistant", "provider": "anthropic",
+                                                        "model": "claude-x", "content": [
+                                                            {"type": "text", "text": "RESEARCH_DONE r"}]}])}
+        info = {"session": {"status": "idle", "model": {"provider": "anthropic", "modelId": "claude-x"}},
+                "answer": "RESEARCH_DONE r", "error": None}
+        summary = transcript.summarize_session(info, [turn])
+        self.assertEqual((summary["models"], summary["providers"]), (["claude-x"], ["anthropic"]))
+        self.assertEqual(summary["usage"]["total_tokens"], 50830)
+        self.assertEqual(summary["usage"]["cost_total"], 0.068983)
+        self.assertEqual(summary["final_text"], "RESEARCH_DONE r")
+        self.assertTrue(summary["finished"])
+        self.assertEqual(transcript.model_verification(summary, "anthropic/claude-x"), "matched")
+        # 턴 기록을 못 읽으면 사용량은 모르고, 답이 있을 때만 세션 설정의 모델을 쓴다.
+        unread = transcript.summarize_session(info, None)
+        self.assertIsNone(unread["usage"]["total_tokens"])
+        self.assertEqual((unread["models"], unread["model_source"]), (["claude-x"], "session_settings"))
+        failed = transcript.summarize_session({**info, "answer": None, "error": "boom"}, None)
+        self.assertEqual(failed["models"], [])
+        self.assertEqual(failed["errors"], ["boom"])
+
     def test_model_verification(self):
         self.assertEqual(transcript.model_verification({"models": ["m-1"]}, "p/m-1"), "matched")
         self.assertEqual(transcript.model_verification({"models": ["m-2"]}, "p/m-1"), "mismatch")
         self.assertEqual(transcript.model_verification({"models": []}, "p/m-1"), "unavailable")
+
+
+class _Result:
+    def __init__(self, returncode, stdout="", stderr=""):
+        self.returncode, self.stdout, self.stderr = returncode, stdout, stderr
+
+
+class ReplRetryTests(unittest.TestCase):
+    def client(self, replies):
+        calls, sleeps = [], []
+
+        def run(argv, **kwargs):
+            calls.append(kwargs)
+            return replies.pop(0)
+
+        settings = scenes.AsideSettings(model="p/m", effort="low", executable="aside")
+        return AsideClient(settings, run=run, sleep=sleeps.append), calls, sleeps
+
+    def test_failure_without_daemon_reply_is_retried_once(self):
+        client, calls, sleeps = self.client([_Result(1, "", "socket closed"), _Result(0, "ok", "[ok | 3ms]")])
+        out = client.repl("1")
+        self.assertEqual((out["error"], out["retried"], len(calls)), ("", "no_daemon_reply", 2))
+        self.assertEqual(sleeps, [15.0])
+        # 모든 CLI 호출은 표준 입력을 닫는다.
+        self.assertTrue(all(kwargs.get("stdin") is not None for kwargs in calls))
+
+    def test_failure_after_daemon_ran_the_script_is_not_retried(self):
+        client, calls, sleeps = self.client([_Result(1, "", "Error: boom\n[error | 5ms]")])
+        out = client.repl("1")
+        self.assertEqual((out["error"], len(calls), sleeps), ("aside_repl_failed", 1, []))
 
 
 class QuoteTests(unittest.TestCase):

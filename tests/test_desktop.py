@@ -248,6 +248,8 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(run_time("20261125T170512-adc343dc"), "2026-11-25 17:05")
         self.assertEqual(run_time("x"), "")
         self.assertIn("잔액", hint_for("primary:research_unavailable:out_of_credit"))
+        self.assertIn("다시 켠", hint_for("primary:research_unavailable:session_connection"))
+        self.assertIn("aside update", hint_for("aside_unavailable:aside_daemon_version_mismatch:x"))
         self.assertEqual(hint_for("뭔지 모를 오류"), "")
 
     def test_cp949_csv_is_read(self):
@@ -261,6 +263,28 @@ class HelperTests(unittest.TestCase):
             text, note = read_csv_file(legacy)
             self.assertEqual(text, "논문명,학술대회명,저자\n")
             self.assertIn("CP949", note)
+
+
+class ExeCommandLineTests(unittest.TestCase):
+    def test_cli_commands_run_without_window_and_use_saved_settings(self):
+        from unittest import mock
+
+        from pubfinder import app
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp)
+            (data / "pubfinder.local.toml").write_text('[aside]\nmodel = "p/m"\neffort = "low"\n', encoding="utf-8")
+            with mock.patch("pubfinder.cli.main", return_value=0) as cli_main, \
+                    mock.patch.object(app, "default_data_dir", return_value=data), \
+                    mock.patch.object(app, "run_window") as window:
+                self.assertEqual(app.main(["check-aside", "--with-exec"]), 0)
+                self.assertEqual(cli_main.call_args.args[0],
+                                 ["check-aside", "--config", str(data / "pubfinder.local.toml"), "--with-exec"])
+                app.main(["search", "--config", "other.toml", "--title", "t"])
+                self.assertEqual(cli_main.call_args.args[0], ["search", "--config", "other.toml", "--title", "t"])
+                app.main(["verify", "r.json"])
+                self.assertEqual(cli_main.call_args.args[0], ["verify", "r.json"])
+                window.assert_not_called()
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 뮤텍스 시험")

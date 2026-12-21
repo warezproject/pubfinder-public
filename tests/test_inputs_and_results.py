@@ -4,6 +4,7 @@ import unittest
 from pubfinder.prompts import (
     DONE_MARKER,
     HUMAN_VERIFICATION_RULES,
+    PAGE_READING_RULES,
     build_primary_prompt,
     build_review_prompt,
     with_common_rules,
@@ -17,6 +18,7 @@ from pubfinder.reconcile import (
 )
 from pubfinder.results import (
     ResultError,
+    echo_repaired,
     evidence_urls,
     has_evidence,
     parse_primary_result,
@@ -97,6 +99,16 @@ class PromptTests(unittest.TestCase):
         self.assertTrue(prompt.startswith(HUMAN_VERIFICATION_RULES))
         self.assertIn("Verify you are human", prompt)
 
+    def test_page_reading_rules_follow_human_verification(self):
+        prompt = with_common_rules("본문")
+        self.assertEqual(prompt, HUMAN_VERIFICATION_RULES + PAGE_READING_RULES + "본문")
+        self.assertIn("page.screenshot({timeout: 10000})", prompt)
+        self.assertIn("aside.pdf.extractText", prompt)
+        # 공식 PDF 판독 지시도 스크린샷 대신 파일 받기를 먼저 쓰게 한다.
+        body = build_primary_prompt(self.query.source_input(), "f", run_id="r", result_path="p")
+        self.assertIn("ASIDE REPL(fetch 또는 페이지 다운로드)로 받아", body)
+        self.assertIn("스크린샷으로 읽으려 하지 않고", body)
+
 
 class ResultParsingTests(unittest.TestCase):
     def setUp(self):
@@ -121,6 +133,17 @@ class ResultParsingTests(unittest.TestCase):
             parse_primary_result(raw, run_id="run-2", input_fingerprint=self.query.fingerprint())
         with self.assertRaisesRegex(ResultError, "result_review_run_id_mismatch"):
             parse_review_result(h.review_file(h.observations()), run_id="run-1", review_run_id="other")
+
+    def test_fingerprint_copy_error_is_repaired_but_other_input_is_not(self):
+        fingerprint = self.query.fingerprint()
+        value = json.loads(h.primary_file(self.query, h.observations()))
+        value["input_fingerprint"] = fingerprint[:20] + fingerprint[26:]
+        parsed = self.parse(json.dumps(value).encode())
+        self.assertIn("input_fingerprint_echo_repaired", parsed["notes"])
+        self.assertTrue(echo_repaired(fingerprint[:30] + fingerprint[31:], fingerprint))
+        self.assertFalse(echo_repaired(h.make_test_query(year="2025").fingerprint(), fingerprint))
+        self.assertFalse(echo_repaired("not-a-hash", fingerprint))
+        self.assertFalse(echo_repaired(fingerprint[:40], fingerprint))
 
     def test_excluded_source_is_rejected(self):
         obs = h.observations()

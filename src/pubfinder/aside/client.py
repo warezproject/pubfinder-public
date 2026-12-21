@@ -1,10 +1,12 @@
 """Aside CLI 호출. 세션 실행·감독·중지, 세션 기록 수집, REPL 실행, 사전 확인을 맡는다.
 
 알아 둘 것
-- 지시문은 표준 입력이 아니라 명령줄 인자로 넘긴다(Windows 명령줄 상한 32,767자).
-- 세션 ID는 표준오류의 `created new session: <ID>` 줄에서 읽는다.
+- 지시문은 표준 입력이 아니라 명령줄 인자로 넘긴다(Windows 명령줄 상한 32,767자). 모든 CLI 호출은 표준 입력을 닫는다
+  (물려받은 표준 입력 파이프 때문에 CLI가 데몬에 닿기 전에 멈춘 기록이 있다, 2026-11-16).
+- 세션 ID는 표준오류의 `created new session: <ID>` 줄에서 읽는다(2.x도 같다. `--json`을 쓰면 이 줄이 없어 쓰지 않는다).
 - 결과는 표준출력이 아니라 세션 폴더(`artifacts/…`)에서 읽는다. 세션 폴더에 없으면 계정 폴더 아래 같은 경로를 본다.
 - 세션을 띄우지 못해도 종료 코드가 0일 수 있다. 결과 파일이 없으면 세션 기록과 표준출력으로 사유를 가린다.
+- 세션 기록: 1.x는 세션 폴더의 `messages.jsonl`, 2.x는 `aside session inspect --json`과 계정 DB(`state.db`)의 턴 기록.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import json
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import threading
 import time
@@ -31,6 +34,16 @@ MAX_RESULT_BYTES = 5 * 1024 * 1024
 # Windows 명령줄 상한은 32,767자다(따옴표 이스케이프 포함).
 MAX_COMMAND_CHARS = 32000
 READY_SCRIPT = "await listBrowserTabs(); console.log(JSON.stringify({cpf_ready: true}))"
+# 데몬이 REPL 스크립트를 실행하면 표준오류(1.x는 표준출력)에 `[ok | 5ms]`·`[error | 5ms]` 꼬리표가 붙는다.
+_DAEMON_REPLY = re.compile(r"\[(?:ok|error)\s*\|\s*\d+\s*ms\]")
+# 데몬에 닿지 못하고 끝난 REPL은 잠시 뒤 한 번 더 한다(2026-11-16 관측: 앱 프로세스가 다시 뜨는 사이 11초 실패, 15초 뒤 정상).
+NO_REPLY_RETRY_SECONDS = 15.0
+_VERSION = re.compile(r"(\d+)\.\d+")
+# 실행 중인 데몬의 판을 읽는다(Windows, 이 PC의 Aside만).
+_DAEMON_VERSION_SCRIPT = (
+    "$d=@(Get-Process -Name aside-daemon -ErrorAction SilentlyContinue);"
+    "if($d.Count -eq 1 -and $d[0].Path){(Get-Item -LiteralPath $d[0].Path).VersionInfo.ProductVersion}"
+)
 
 
 def _ready_reply(stdout: str) -> bool:
@@ -45,9 +58,19 @@ def _ready_reply(stdout: str) -> bool:
     return False
 
 
+def major(version: str) -> int | None:
+    found = _VERSION.search(version or "")
+    return int(found.group(1)) if found else None
+
+
 def _not_running(result: Any) -> bool:
     text = transcript.clean(str(getattr(result, "stdout", "") or "") + "\n" + str(getattr(result, "stderr", "") or ""))
     return any(marker in text for marker in _NOT_RUNNING_MARKERS)
+
+
+def _daemon_replied(result: Any) -> bool:
+    text = transcript.clean(str(getattr(result, "stdout", "") or "") + "\n" + str(getattr(result, "stderr", "") or ""))
+    return bool(_DAEMON_REPLY.search(text))
 
 
 class AsideClient:
@@ -88,9 +111,9 @@ class AsideClient:
 
     def _run(self, args: list[str], timeout: float) -> Any:
         # 창 없는 exe에서 부를 때 콘솔 창이 깜빡이지 않게 한다(Windows가 아니면 0).
-        return self._run_process(self.settings.command(*args), capture_output=True, text=True, encoding="utf-8",
-                                 errors="replace", timeout=max(1.0, timeout), shell=False, check=False,
-                                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        return self._run_process(self.settings.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
+                                 text=True, encoding="utf-8", errors="replace", timeout=max(1.0, timeout),
+                                 shell=False, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
 
     def version(self) -> str:
         try:
@@ -98,6 +121,20 @@ class AsideClient:
         except (OSError, subprocess.TimeoutExpired):
             return ""
         text = transcript.clean(result.stdout).strip()
+        return text.splitlines()[0][:100] if result.returncode == 0 and text else ""
+
+    def daemon_version(self) -> str:
+        """이 PC에서 돌고 있는 Aside 데몬의 판. 읽지 못하면(다른 PC의 Aside, 시험용 가짜 CLI 포함) 빈 문자열."""
+        if os.name != "nt" or self.settings.host != "local" or self.settings.launcher:
+            return ""
+        try:
+            result = self._run_process(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _DAEMON_VERSION_SCRIPT],
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=15, shell=False, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+        text = transcript.clean(str(result.stdout or "")).strip()
         return text.splitlines()[0][:100] if result.returncode == 0 and text else ""
 
     def discover_profile(self) -> str:
@@ -152,8 +189,13 @@ class AsideClient:
                 else:
                     ready = self.repl(READY_SCRIPT, timeout=max(1.0, deadline - self.clock()), recover=False)
                     if _ready_reply(ready["stdout"]):
-                        return {"status": "ready", "version": version, "account": settings.account,
-                                "host": settings.host, "app_started": app_started}
+                        daemon = self.daemon_version()
+                        if daemon and major(daemon) != major(version):
+                            # CLI 2.x와 1.x 데몬이면 탭은 열려도 조사 세션이 브라우저에 붙지 못한다(2026-12-07 관측).
+                            return {"status": "unavailable", "version": version, "daemon_version": daemon,
+                                    "reason": "aside_daemon_version_mismatch:Aside 앱을 완전히 끄고 다시 켜세요"}
+                        return {"status": "ready", "version": version, "daemon_version": daemon,
+                                "account": settings.account, "host": settings.host, "app_started": app_started}
                     reason = ready["error"] or "aside_browser_unavailable"
             if app_started or settings.host != "local" or not settings.autostart or not self._start_app():
                 if reason == "aside_not_running":
@@ -168,6 +210,7 @@ class AsideClient:
     def repl(self, script: str, *, timeout: float | None = None, recover: bool = True) -> dict[str, Any]:
         """`aside repl` 한 번. {"stdout", "returncode", "error"}. 앱이 꺼진 것으로 보이면 사전 확인 뒤 한 번 더 한다."""
         timeout = float(timeout or self.settings.capture_timeout)
+        retried = False
         for attempt in range(2):
             try:
                 result = self._run(["repl", *self.settings.target_args(), script], timeout)
@@ -175,12 +218,21 @@ class AsideClient:
                 return {"stdout": "", "returncode": None, "error": "aside_repl_timeout"}
             except OSError:
                 return {"stdout": "", "returncode": None, "error": "aside_repl_launch_failed"}
-            if recover and attempt == 0 and result.returncode != 0 and self.settings.autostart and _not_running(result):
-                if self.preflight().get("status") == "ready":
+            if attempt == 0 and result.returncode != 0:
+                if recover and self.settings.autostart and _not_running(result):
+                    if self.preflight().get("status") == "ready":
+                        continue
+                elif recover and not _not_running(result) and not _daemon_replied(result):
+                    # 데몬이 스크립트를 받지 못했다(꼬리표 없음). 일시 실패로 보고 한 번만 더 한다.
+                    retried = True
+                    self.sleep(NO_REPLY_RETRY_SECONDS)
                     continue
             break
         error = "" if result.returncode == 0 else ("aside_not_running" if _not_running(result) else "aside_repl_failed")
-        return {"stdout": transcript.clean(result.stdout), "returncode": result.returncode, "error": error}
+        out = {"stdout": transcript.clean(result.stdout), "returncode": result.returncode, "error": error}
+        if retried:
+            out["retried"] = "no_daemon_reply"
+        return out
 
     # 세션 -----------------------------------------------------------------------------------------------------
 
@@ -343,6 +395,48 @@ class AsideClient:
             return True
         return False
 
+    def inspect(self, session_id: str) -> dict[str, Any] | None:
+        """`aside session inspect --json`(2.x). 상태·모델·마지막 답·오류. 명령이 없거나(1.x) 실패하면 None."""
+        if not SESSION_ID.fullmatch(session_id or ""):
+            return None
+        try:
+            result = self._run(["session", "inspect", "--account", self.settings.account, "--host", self.settings.host,
+                                session_id, "--json"], self.settings.preflight_timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            return None
+        if result.returncode != 0:
+            return None
+        try:
+            value = json.loads(transcript.clean(result.stdout).strip() or "null")
+        except ValueError:
+            return None
+        return value if isinstance(value, dict) and isinstance(value.get("session"), dict) else None
+
+    def turns(self, session_id: str) -> list[dict[str, Any]] | None:
+        """계정 DB(`<계정 폴더>/state.db`)에서 이 세션의 턴 기록을 읽기 전용으로 읽는다(2.x). 못 읽으면 None.
+
+        공개 문서에 없는 접점이다. 사용량·실제 응답 모델을 보려고만 쓰고, 못 읽어도 조사는 그대로 돈다.
+        """
+        if not SESSION_ID.fullmatch(session_id or "") or self.settings.host != "local":
+            return None
+        database = self.settings.account_directory() / "state.db"
+        if not database.is_file():
+            return None
+        try:
+            connection = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=2.0)
+        except (sqlite3.Error, ValueError):
+            return None
+        try:
+            connection.row_factory = sqlite3.Row
+            rows = connection.execute(
+                "SELECT final_assistant_message, token_usage, aborted_at, abort_reason FROM session_turns "
+                "WHERE session_id = ? ORDER BY id", (session_id,)).fetchall()
+            return [dict(row) for row in rows]
+        except sqlite3.Error:
+            return None
+        finally:
+            connection.close()
+
     def session_folder(self, session_id: str) -> Path | None:
         """세션 ID로 끝나는 폴더가 정확히 하나일 때만."""
         if not SESSION_ID.fullmatch(session_id or ""):
@@ -368,6 +462,19 @@ class AsideClient:
             if source.is_file() and not source.is_symlink():
                 messages = destination / "messages.jsonl"
                 shutil.copyfile(source, messages)
+        info: dict[str, Any] | None = None
+        turns: list[dict[str, Any]] | None = None
+        if messages is None and session_id:
+            # Aside 2.x: 세션 기록 파일이 없다. 세션 상태와 턴 기록을 읽어 같은 꼴로 요약한다.
+            info = self.inspect(session_id)
+            turns = self.turns(session_id)
+            if info is not None:
+                session = info.get("session") or {}
+                kept = {key: session.get(key) for key in ("id", "title", "status", "model", "ephemeral",
+                                                          "permissionMode", "createdAt", "updatedAt")}
+                (destination / "session.json").write_text(
+                    json.dumps({"session": kept, "answer": info.get("answer"), "error": info.get("error"),
+                                "turns": turns}, ensure_ascii=False, indent=1), encoding="utf-8")
         target = destination / "result.json"
         candidates = ([("session_folder", folder / result_relpath)] if folder is not None else []) + [
             ("account_folder", self.settings.account_directory() / result_relpath)]
@@ -382,7 +489,8 @@ class AsideClient:
                 continue
             collected.update(result_file=str(target), result_source=label)
             break
-        summary = transcript.summarize(messages)
+        summary = transcript.summarize(messages) if messages is not None or not session_id else \
+            transcript.summarize_session(info, turns)
         summary["model_verification"] = transcript.model_verification(summary,
                                                                       record.get("model") or self.settings.model)
         if record.get("termination") in {"normal", "error"} and not collected["result_file"]:

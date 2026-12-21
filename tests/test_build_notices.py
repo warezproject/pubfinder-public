@@ -11,7 +11,8 @@ _SPEC = importlib.util.spec_from_file_location("build_exe", ROOT / "scripts" / "
 build_exe = importlib.util.module_from_spec(_SPEC)
 _SPEC.loader.exec_module(build_exe)
 
-FOUND = {"python": "3.11.9", "tcl": "8.6.12", "openssl": "3.0.13", "expat": "2.6.0", "mpdec": "2.5.1"}
+FOUND = {"python": "3.11.9", "tcl": "8.6.12", "openssl": "3.0.13", "expat": "2.6.0", "mpdec": "2.5.1",
+         "sqlite": "3.45.1"}
 
 
 class BuildNoticeTests(unittest.TestCase):
@@ -42,7 +43,8 @@ class BuildNoticeTests(unittest.TestCase):
             if line.strip().startswith("원문: licenses/"):
                 listed = line.split("licenses/", 1)[1].split("의 ", 1)[0]
                 self.assertIn(f"pubfinder/licenses/{listed}", names)
-        for word in ("Python 3.11.9", "OpenSSL 3.0.13", "expat 2.6.0", "libmpdec 2.5.1", "Tcl 8.6.12", "Microsoft"):
+        for word in ("Python 3.11.9", "OpenSSL 3.0.13", "expat 2.6.0", "libmpdec 2.5.1", "SQLite 3.45.1", "Tcl 8.6.12",
+                     "Microsoft"):
             self.assertIn(word, notice)
         self.assertIn("\r\n", notice)
 

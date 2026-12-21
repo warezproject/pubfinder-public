@@ -84,6 +84,8 @@ def fake_aside(scene: dict):
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         (root / "scene.json").write_text(json.dumps(scene, ensure_ascii=False), encoding="utf-8")
+        # 실제 Aside처럼 계정 폴더는 처음부터 있다(지시 파일을 여기에 쓴다).
+        (root / "home" / "u" / "0").mkdir(parents=True)
         old = {key: os.environ.get(key) for key in ("CPF_FAKE_SCENARIO", "CPF_FAKE_HOME", "CPF_FAKE_LOG")}
         os.environ.update(CPF_FAKE_SCENARIO=str(root / "scene.json"), CPF_FAKE_HOME=str(root / "home"),
                           CPF_FAKE_LOG=str(root / "calls"))

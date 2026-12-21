@@ -1,7 +1,9 @@
 """한 건 실행 흐름.
 
-1. 입력으로 1차·2차 조사 지시문을 만든다. 본문은 `exec-<역할>/instructions.txt`에 쓰고, 세션에는 그 파일을 읽으라는
-   짧은 지시만 보낸다(설정 `instructions_file`, host가 local일 때). 대조 지시문은 그대로 보낸다.
+1. 입력으로 1차·2차 조사 지시문을 만든다. 본문은 Aside 계정 폴더의 `artifacts/cpf/<run_id>/<역할>/instructions.txt`에
+   쓰고(실행 기록에도 사본), 세션에는 그 파일을 읽으라는 짧은 지시만 보낸다(설정 `instructions_file`, host가 local일 때).
+   Aside 2.x 세션은 정해진 폴더(계정 폴더·문서·다운로드) 밖 파일을 읽지 못해 계정 폴더에 둔다. 세션이 끝나면 지운다.
+   대조 지시문은 그대로 보낸다.
 2. Aside 세션 두 개를 동시에 돌린다. 서로의 답은 보지 못한다. 결과는 세션 폴더의 JSON 파일로 받는다.
 3. 2차 조사가 원문 근거를 하나도 남기지 않았으면 같은 지시로 한 번 다시 돌린다.
 4. 두 결과의 근거 주소를 Aside 브라우저로 다시 열어 인용이 원문에 있는지 본다.
@@ -15,6 +17,8 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
 import threading
 import time
 import uuid
@@ -45,6 +49,7 @@ from .sources import DEFAULT_EXCLUDED_DOMAINS
 from .verdict import judge, make_bundle, report
 
 RECONCILE_MIN_SECONDS = 30.0
+RUN_ID = re.compile(r"\d{8}T\d{6}-[0-9a-f]{8}")
 
 
 @dataclass(frozen=True)
@@ -102,19 +107,44 @@ class Run:
     def remaining(self) -> float:
         return self.deadline - self.clock()
 
-    def _to_send(self, exec_dir: Path, prompt: str, from_file: bool) -> str:
-        """세션에 보낼 지시. `from_file`이면 본문을 실행 기록 폴더의 파일로 쓰고 그 파일을 읽으라는 짧은 지시를 돌려준다.
+    def instructions_path(self, role: str) -> Path:
+        """세션이 읽을 지시 파일. Aside 2.x 세션이 읽을 수 있는 계정 폴더 아래, 이 실행·역할 전용 경로다."""
+        return self.settings.account_directory() / "artifacts" / "cpf" / self.run_id / role / INSTRUCTIONS_FILE
 
-        세션이 이 PC의 파일을 읽어야 하므로 host가 local일 때만 그렇게 한다. 대체 모델로 다시 돌 때도 같은 파일을 읽는다.
+    def _to_send(self, role: str, exec_dir: Path, prompt: str, from_file: bool) -> tuple[str, Path | None]:
+        """세션에 보낼 지시와, 세션이 끝나면 지울 지시 파일.
+
+        `from_file`이면 본문을 계정 폴더의 파일로 쓰고 그 파일을 읽으라는 짧은 지시를 돌려준다. 세션이 이 PC의 파일을
+        읽어야 하므로 host가 local일 때만 그렇게 한다. 대체 모델로 다시 돌 때도 같은 파일을 읽는다.
+        파일을 쓰지 못하면(계정 폴더가 없는 등) 지시문 전체를 보낸다.
         """
         full = with_common_rules(prompt)
         if not (from_file and self.settings.instructions_file and self.settings.host == "local"):
-            return full
+            return full, None
         exec_dir.mkdir(parents=True, exist_ok=True)
-        path = (exec_dir / INSTRUCTIONS_FILE).resolve()
-        path.write_text(full, encoding="utf-8")
+        (exec_dir / INSTRUCTIONS_FILE).write_text(full, encoding="utf-8")
+        path = self.instructions_path(role)
+        if not self.settings.account_directory().is_dir():
+            return full, None
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(full, encoding="utf-8")
+        except OSError:
+            return full, None
         return build_pointer_prompt(self.query.source_input(), run_id=self.run_id,
-                                    instructions_path=path.as_posix(), instructions_chars=len(full))
+                                    instructions_path=path.resolve().as_posix(),
+                                    instructions_chars=len(full)), path
+
+    @staticmethod
+    def _remove_instructions(path: Path | None) -> None:
+        """이 실행이 계정 폴더에 쓴 지시 파일 하나만 지우고, 비게 된 이 실행의 역할 폴더를 지운다."""
+        if path is None:
+            return
+        try:
+            path.unlink(missing_ok=True)
+            path.parent.rmdir()
+        except OSError:
+            pass
 
     def _session(self, role: str, prompt: str, *, timeout: float, expect_result: bool = True,
                  from_file: bool = False) -> dict[str, Any]:
@@ -130,9 +160,12 @@ class Run:
                     self.sessions[role] = session_id
 
             # 한도·잔액·연결 문제로 거절되면 설정의 대체 모델로 한 번 다시 돈다(record의 fallback_from에 처음 시도).
-            record, collected = self.client.run_session(self._to_send(exec_dir, prompt, from_file), exec_dir,
-                                                        self.result_relpath(role), timeout=timeout,
-                                                        on_session=remember, cancel=self.cancel)
+            to_send, instructions = self._to_send(role, exec_dir, prompt, from_file)
+            try:
+                record, collected = self.client.run_session(to_send, exec_dir, self.result_relpath(role),
+                                                            timeout=timeout, on_session=remember, cancel=self.cancel)
+            finally:
+                self._remove_instructions(instructions)
         summary = collected.get("transcript") or {}
         outcome = {"role": role, "record": record, "result_file": collected.get("result_file") or "",
                    "result_source": collected.get("result_source") or "", "transcript": summary,
@@ -149,6 +182,7 @@ class Run:
                 "failure": outcome["failure"], "result_source": outcome["result_source"],
                 "models": summary.get("models"), "providers": summary.get("providers"),
                 "model_verification": summary.get("model_verification"), "usage": summary.get("usage"),
+                "transcript_source": summary.get("source"),
                 "errors": summary.get("errors"), "error_kind": summary.get("error_kind"),
                 "tool_calls": len(summary.get("tool_calls") or []),
             }
@@ -197,7 +231,22 @@ class Run:
 
     def _finish(self, result: dict) -> dict:
         _write(self.dir / "result.json", result)
+        self._cleanup_account_artifacts()
         return result
+
+    def _cleanup_account_artifacts(self) -> None:
+        """계정 폴더의 이 실행 전용 폴더(`artifacts/cpf/<run_id>`)를 지운다.
+
+        Aside 2.x 세션은 상대 경로(`./artifacts/…`)를 계정 폴더 기준으로 풀기도 해서 결과 파일·받은 PDF가 여기에 남는다.
+        결과 파일은 이미 실행 기록(`exec-<역할>/session/result.json`)에 복사했다. 이 실행 ID 폴더 말고는 건드리지 않는다.
+        """
+        if not RUN_ID.fullmatch(self.run_id):
+            return
+        root = (self.settings.account_directory() / "artifacts" / "cpf").resolve()
+        folder = root / self.run_id
+        if folder.is_symlink() or not folder.is_dir() or folder.resolve().parent != root:
+            return
+        shutil.rmtree(folder, ignore_errors=True)
 
     def _note_fallback(self) -> None:
         fallback = self.client.fallback
@@ -342,7 +391,7 @@ class Run:
         if outcome["failure"]:
             status = f"failed:{outcome['failure']}"
         else:
-            # 마지막 답은 세션 기록에서 읽고, 세션 폴더가 이미 지워졌으면 `aside exec` 표준출력(답만 나온다)에서 읽는다.
+            # 마지막 답은 세션 기록(2.x는 session inspect)에서 읽고, 못 읽으면 `aside exec` 표준출력(답만 나온다)에서 읽는다.
             text = str((outcome["transcript"] or {}).get("final_text") or "") or outcome["stdout"]
             try:
                 decisions = parse_reconcile(first_json_object(text))

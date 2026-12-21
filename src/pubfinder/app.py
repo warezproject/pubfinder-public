@@ -4,6 +4,9 @@
 - 이미 떠 있는 pubfinder가 있으면 새로 띄우지 않고 그 창을 앞으로 가져온다(같은 Aside를 함께 쓰므로 하나만 돈다).
 - 창을 닫으면 진행 중인 조사의 Aside 세션을 멈추고 끝난다.
 - 창 없는 exe는 표준출력이 없어서 로그를 데이터 폴더의 pubfinder.log에 남긴다.
+- 첫 인자가 명령줄 명령(`search`, `check-aside`, `verify`)이면 창을 열지 않고 명령줄로 돈다(exe 점검·자동화용).
+  출력은 exe를 부른 콘솔에 붙이고, 콘솔이 없으면 데이터 폴더의 pubfinder-cli.log에 남긴다.
+  `--config`를 주지 않으면 데이터 폴더의 pubfinder.local.toml(창의 설정 탭이 저장한 파일)을 쓴다.
 """
 
 from __future__ import annotations
@@ -20,6 +23,8 @@ from .desktop.jobs import JobManager
 from .desktop.storage import Store, default_data_dir
 
 MUTEX_NAME = "Local\\pubfinder-desktop"
+CLI_COMMANDS = {"search", "check-aside", "verify"}
+ATTACH_PARENT_PROCESS = -1
 ERROR_ALREADY_EXISTS = 183
 SW_RESTORE = 9
 
@@ -29,6 +34,40 @@ def _redirect_output(data_dir: Path) -> None:
         log = open(data_dir / "pubfinder.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115 - 프로세스 끝까지 연다
         sys.stdout = sys.stdout or log
         sys.stderr = sys.stderr or log
+
+
+def _attach_console_output(data_dir: Path) -> None:
+    """창 없는 exe를 콘솔에서 불렀으면 그 콘솔에 출력한다. 콘솔이 없으면 pubfinder-cli.log에 쓴다."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    stream = None
+    if os.name == "nt":
+        import ctypes
+
+        try:
+            if ctypes.windll.kernel32.AttachConsole(ATTACH_PARENT_PROCESS):
+                stream = open("CONOUT$", "w", encoding="utf-8", buffering=1)  # noqa: SIM115 - 프로세스 끝까지 연다
+        except (AttributeError, OSError):
+            stream = None
+    if stream is None:
+        stream = open(data_dir / "pubfinder-cli.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+    sys.stdout = sys.stdout or stream
+    sys.stderr = sys.stderr or stream
+
+
+def run_cli(argv: list[str], data_dir: Path) -> int:
+    """명령줄 명령을 창 없이 돌린다. 설정 파일을 주지 않으면 데이터 폴더의 설정 파일을 쓴다."""
+    from .cli import main as cli_main
+
+    argv = list(argv)
+    config = data_dir / "pubfinder.local.toml"
+    if argv[0] in {"search", "check-aside"} and "--config" not in argv and config.is_file():
+        argv[1:1] = ["--config", str(config)]
+    _attach_console_output(data_dir)
+    try:
+        return cli_main(argv)
+    except SystemExit as exc:  # argparse 오류·도움말
+        return int(exc.code or 0) if isinstance(exc.code, int) else 2
 
 
 def single_instance(name: str = MUTEX_NAME) -> Any:
@@ -120,6 +159,9 @@ def run_window(data_dir: Path) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if argv and argv[0] in CLI_COMMANDS:
+        return run_cli(argv, default_data_dir())
     parser = argparse.ArgumentParser(prog="pubfinder-app", description="pubfinder 창을 연다")
     parser.add_argument("--data-dir", help="설정과 결과를 둘 폴더(기본: exe가 있는 폴더)")
     args = parser.parse_args(argv)

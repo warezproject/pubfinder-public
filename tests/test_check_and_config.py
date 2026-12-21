@@ -95,6 +95,11 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(research["excluded_domains"], ("arxiv.org", "example.net"))
         self.assertFalse(research["korean_place_as_korea"])
 
+    def test_file_saved_with_bom_is_read(self):
+        # 메모장·PowerShell 5.1의 UTF-8 저장은 BOM을 붙인다.
+        aside, _ = load(self.write('\ufeff[aside]\nmodel = "p/m"\neffort = "low"\n'))
+        self.assertEqual((aside["model"], aside["effort"]), ("p/m", "low"))
+
     def test_unknown_or_wrong_values_are_rejected(self):
         with self.assertRaises(SettingsError):
             load(self.write('[aside]\nmodle = "p/m"\n'))

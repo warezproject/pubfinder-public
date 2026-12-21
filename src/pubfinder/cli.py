@@ -145,7 +145,20 @@ def _app(args: argparse.Namespace) -> int:
     return app_main(["--data-dir", args.data_dir] if args.data_dir else [])
 
 
+def _utf8_when_redirected() -> None:
+    """출력을 파일·파이프로 돌리면 한국어 Windows 기본 인코딩(cp949)이 ✓ 같은 글자를 쓰지 못해 조사가 끝난 뒤 멈췄다.
+    콘솔이 아닌 출력만 UTF-8로 바꾼다(콘솔은 Python이 유니코드로 쓴다)."""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        try:
+            if reconfigure is not None and not stream.isatty():
+                reconfigure(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            continue
+
+
 def main(argv: list[str] | None = None) -> int:
+    _utf8_when_redirected()
     args = build_parser().parse_args(argv)
     return int(args.handler(args))
 

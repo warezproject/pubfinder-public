@@ -33,13 +33,40 @@ HUMAN_VERIFICATION_RULES = """[공개 원문 CAPTCHA 처리: 모든 조사에 �
 
 """
 
+# 2026-11-23 같은 Aside로 돈 조사 세션 전사 1,155개 분석: 화면 캡처의 34%가 시간 초과로 실패하고 1회에 약 30초를 기다렸다.
+# PDF·이미지는 파일을 받아 텍스트로 먼저 읽고, 스크린샷은 시간 제한을 둔 마지막 수단으로 쓰게 한다.
+PAGE_READING_RULES = """[PDF·이미지·화면 읽기: 브라우저 탭으로 문서를 읽는 조사에 적용하는 공통 지시]
+- PDF·이미지 탭은 snapshot에 뷰어 단추·파일명만 보이고 본문이 없는 경우가 많다. 이때 스크린샷으로 읽으려 하지 말고 먼저
+  파일을 받아 텍스트로 읽는다. PDF는 탭 주소(page.url())나 링크 href를 REPL의 fetch로 받아 응답 상태와 content-type을
+  확인하고, 결과 파일 경로와 같은 폴더 아래에 상대 경로 그대로 fs.writeFile로 저장한 뒤
+  aside.pdf.extractText({filePath, pages})로 읽는다. 다운로드 버튼으로만 내려받는 파일은
+  page.waitForEvent('download')로 기다리며 버튼을 눌러 saveAs로 저장한다.
+  저장한 파일이 PDF가 아니거나(HTML 등) 받을 수 없으면 그 방법은 접고 다른 근거로 넘어간다.
+- extractText는 OCR을 하지 않아 스캔본은 텍스트가 비어 있다. 이때는 aside.pdf.renderPages({filePath, outputDir, pages,
+  maxDimension})로 필요한 쪽만 PNG로 만들고, 돌려준 {pageCount, pages:[{page, path, width, height}]}의 pages[i].path
+  (page_001.png 꼴)를 display(await fs.readFile(path))로 본다. 이미지 파일 주소(png·jpg 등)는 fetch로 받아
+  display(Buffer.from(await res.arrayBuffer()))로 본다.
+- 근거 URL(evidence)에는 받은 로컬 파일 경로가 아니라 실제로 연 PDF·이미지 주소를 적는다.
+- page.screenshot은 위 방법으로 읽을 수 없는 화면(파일을 받을 수 없거나 렌더링된 모양 자체가 근거인 화면)에서만
+  마지막 수단으로 쓴다. 쓸 때는 항상 page.screenshot({timeout: 10000})처럼 시간 제한을 준다
+  (옵션이 없으면 약 30초를 기다린다).
+- 스크린샷이 시간 초과·오류로 실패하면 같은 페이지에서 다시 찍지 않고 snapshot·텍스트 근거·다른 출처로 바로 넘어간다.
+  한 세션에서 스크린샷 실패를 기다리는 것은 최대 1회이며, 한 번 실패한 뒤에는 이 세션에서 스크린샷을 더 쓰지 않는다.
+- 사람 확인(CAPTCHA·Turnstile) 화면은 이 규칙이 아니라 위 [공개 원문 CAPTCHA 처리] 지시를 따른다.
+
+"""
+# 모든 조사 세션 지시 앞에 붙이는 공통 지시 전체.
+COMMON_RULES = HUMAN_VERIFICATION_RULES + PAGE_READING_RULES
+
 _FIELD_NAMES = ", ".join(FIELDS)
 
 _PDF_RULES = """[공식 PDF 판독]
-- 이번 브라우저 탐색에서 발견한 공식 PDF는 화면 snapshot이 비거나 뷰어 검색이 실패해도 바로 미확인으로 끝내지 않는다.
-  ASIDE 내장 PDF 도구 문서를 확인하고, 현재 페이지가 제공한 PDF를 ASIDE 브라우저에서 받아 지정 결과 폴더 아래에
+- 이번 브라우저 탐색에서 발견한 공식 PDF는 화면 snapshot이 비거나 뷰어 검색이 실패해도 스크린샷으로 읽으려 하지 않고
+  바로 미확인으로 끝내지도 않는다. ASIDE 내장 PDF 도구 문서를 확인하고, 현재 페이지가 제공한 PDF를
+  ASIDE REPL(fetch 또는 페이지 다운로드)로 받아 지정 결과 폴더 아래에
   저장한 뒤 aside.pdf.extractText({"filePath": "이번 실행에서 저장한 PDF 경로"})로 텍스트를 읽는다.
-  이 다운로드·저장·내장 PDF 처리는 허용된 ASIDE 경로다. 다른 HTTP 클라이언트·브라우저나 기존 로컬 PDF는 사용하지 않는다.
+  이 다운로드·저장·내장 PDF 처리는 허용된 ASIDE 경로다.
+  ASIDE 밖의 HTTP 도구·다른 브라우저나 기존 로컬 PDF는 사용하지 않는다.
 - 입력 제목의 핵심어·저자를 추출문에서 검색하고 추출문 주변 제목·저자·세션·날짜 및 페이지를 함께 대조한다.
   다단 편집의 읽기 순서나 날짜 연결이 불명확하면 aside.pdf.renderPages로 해당 페이지만 재확인한다.
   텍스트가 없거나 동일성·개별 일정이 불명확하면 unknown으로 남긴다.
@@ -177,8 +204,8 @@ def build_review_prompt(source: dict, review_run_id: str, *, run_id: str, result
 
 
 def with_common_rules(prompt: str) -> str:
-    """Aside 세션에 보내는 모든 지시 앞에 사람 확인 화면 처리 지시를 붙인다."""
-    return HUMAN_VERIFICATION_RULES + prompt
+    """Aside 세션에 보내는 모든 조사 지시 앞에 공통 지시(사람 확인 화면 처리, PDF·화면 읽기)를 붙인다."""
+    return COMMON_RULES + prompt
 
 
 def build_pointer_prompt(source: dict, *, run_id: str, instructions_path: str, instructions_chars: int) -> str:

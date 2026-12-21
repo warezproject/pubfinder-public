@@ -9,6 +9,9 @@ Windows에서 exe를 더블클릭해 창으로 쓰거나 명령줄로 쓴다.
 
 조사 한 건에 보통 1~4분(길면 8분), 모델 사용료 0.2~0.8달러(평균 약 0.35달러)가 든다. 사용료는 Aside에 연결한 모델 계정에서 나간다.
 
+Aside 2.x(2026-12)에 맞춘 판은 0.3.0부터다. 0.2.0 이하는 Aside 2.x에서 세션 기록을 읽지 못하고, exe를 문서·다운로드 폴더 밖에 두면
+조사 지시 파일도 읽지 못한다. 바뀐 점은 [docs/aside-interface.md](docs/aside-interface.md)에 있다.
+
 ## English summary
 
 pubfinder looks up conference presentation details for a paper — presentation date, session, time, event dates,
@@ -24,7 +27,7 @@ and each lookup uses model credits (about USD 0.35 on average).
 
 1. [aside.com](https://aside.com)에서 Aside를 설치하고 Aside 앱에서 로그인한다.
 2. Aside 앱 설정에서 조사에 쓸 모델 공급자(예: Anthropic)를 연결한다.
-3. Aside CLI가 있는지 확인한다. 이 프로그램은 기본으로 아래 경로의 CLI를 쓴다.
+3. Aside CLI가 있는지 확인한다. 이 프로그램은 기본으로 아래 경로의 CLI를 쓴다. 판이 `2.`으로 시작하면 된다(1.x면 `aside update`).
 
    ```powershell
    & "$env:LOCALAPPDATA\Aside\CLI\current\aside.exe" --version
@@ -72,6 +75,13 @@ Python이나 명령어 없이 Windows 창에서 쓴다. 웹 브라우저나 내 
   새 판을 다른 폴더에 풀면 설정을 다시 정한다. 예전 폴더의 `pubfinder.local.toml`을 새 exe 옆으로 옮겨 와도 된다.
 - exe를 다시 더블클릭하면 새로 띄우지 않고 이미 떠 있는 창을 앞으로 가져온다. 같은 Aside를 함께 쓰므로 한 번에 하나만 돈다.
 - CSV는 엑셀의 `CSV UTF-8`로 저장하기를 권한다. 일반 `CSV`(한국어 Windows는 CP949)로 저장한 파일도 읽는다.
+- exe도 명령줄 명령을 받는다. 첫 인자가 `search`, `check-aside`, `verify`면 창을 열지 않고 [명령줄로 쓰기](#명령줄로-쓰기)의 명령과 같이 돈다.
+  `--config`를 주지 않으면 exe 옆 `pubfinder.local.toml`(설정 탭이 저장한 파일)을 쓴다. 출력은 부른 콘솔에 나오고,
+  콘솔이 없으면 exe 옆 `pubfinder-cli.log`에 남는다. 창 프로그램이라 PowerShell이 끝나기를 기다리지 않으므로 `Start-Process -Wait`로 부른다.
+
+  ```powershell
+  Start-Process -Wait -NoNewWindow .\pubfinder.exe -ArgumentList 'check-aside','--with-exec'
+  ```
 
 ### exe 만들기
 
@@ -189,6 +199,8 @@ python -m pubfinder search --config pubfinder.local.toml --title "논문명" --v
 | `aside_unavailable:aside_not_running` | Aside 브라우저 꺼짐 | Aside 앱 켜기 |
 | `aside_unavailable:aside_account_not_signed_in` | CLI 로그인 안 됨 | `aside login` |
 | `aside_unavailable:aside_browser_unavailable` | 브라우저 연결 안 됨 | Aside 앱 다시 켜기, 프로필이 여럿이면 `--profile` |
+| `aside_unavailable:aside_daemon_version_mismatch` | Aside CLI와 Aside 앱(데몬)의 판 앞자리가 다름(예: CLI 2.x, 앱 1.x) | Aside 앱을 트레이 아이콘까지 완전히 끄고 다시 켜기, 그래도 같으면 `aside update` |
+| `primary:research_unavailable:session_connection` | 조사 세션이 브라우저에 붙지 못함(`Failed to connect chat websocket`) | Aside 앱을 완전히 끄고 다시 켠 뒤 다시 실행. 대체 모델로 바꾸지 않는다 |
 | `primary:research_unavailable:out_of_credit` | 모델 공급자 잔액(크레딧) 부족 | 공급자 결제 화면에서 충전하거나 설정 `fallback_model`(창의 주 모델을 못 쓸 때 쓸 모델)에 다른 모델 적기 |
 | `primary:research_unavailable` | 사용량 한도, 모델 미연결, 다른 모델 응답 | 결과 파일 `run.sessions.primary.errors` 확인, Aside 설정의 모델 연결 확인 |
 | `primary:research_not_started` | Aside 세션 시작 실패 | 잠시 뒤 다시 실행 |
@@ -230,8 +242,10 @@ Import-Csv papers.csv | ForEach-Object {
 
 ## 조사 순서
 
-1. 입력으로 1차 조사와 2차 조사 지시문을 만든다. 지시 본문은 실행 기록 폴더의 `exec-<역할>/instructions.txt`에 쓰고,
-   세션에는 입력과 "이 파일을 읽고 따르라"는 짧은 지시만 보낸다(실제 보낸 글은 `prompt.txt`).
+1. 입력으로 1차 조사와 2차 조사 지시문을 만든다. 지시 본문은 Aside 계정 폴더(`~/.aside/u/0`)의 `artifacts/cpf/<실행 ID>/<역할>/instructions.txt`에
+   쓰고, 세션에는 입력과 "이 파일을 읽고 따르라"는 짧은 지시만 보낸다(실제 보낸 글은 `prompt.txt`). Aside 2.x 세션은 계정 폴더·문서·다운로드
+   밖의 파일을 읽지 못해 이곳에 둔다. 실행 기록 폴더의 `exec-<역할>/instructions.txt`에 사본을 남긴다. 실행이 끝나면 계정 폴더의
+   이 실행 폴더(`artifacts/cpf/<실행 ID>`, 세션이 그곳에 남긴 결과 파일·받은 PDF 포함)를 지운다. 결과 파일은 실행 기록에 복사해 둔다.
    설정 파일 `[aside] instructions_file = false`로 끄면 지시문 전체를 그대로 보낸다. 다른 PC의 Aside(host가 local이 아님)에는 늘 전체를 보낸다.
 2. Aside 세션 두 개를 동시에 돌린다. 두 세션은 서로의 답을 보지 못한다.
 3. 2차 조사가 원문 근거를 하나도 남기지 않았으면 한 번 다시 돌린다.
@@ -316,7 +330,9 @@ python -m pubfinder check-aside --config pubfinder.local.toml --with-exec
 ```
 
 Aside가 업데이트된 뒤 이 프로그램이 쓰는 명령·파일·브라우저 접점이 그대로인지 본다. 기본 점검은 모델을 부르지 않는다.
-`--with-exec`는 웹을 쓰지 않는 짧은 세션 하나를 띄워 결과 파일 접점까지 본다(모델 사용료가 조금 든다).
+`--with-exec`는 웹을 쓰지 않는 짧은 세션 하나를 띄워 결과 파일과 세션 기록 접점까지 본다(모델 사용료가 조금 든다, 약 0.07달러).
+세션 기록은 Aside 1.x면 세션 폴더의 `messages.jsonl`, 2.x면 `aside session inspect --json`과 계정 DB(`state.db`)의 턴 기록이다(`transcript` 줄의 `source`).
+Aside 앱(데몬) 판을 읽을 수 있으면 `daemon_version` 줄에서 CLI와 판 앞자리가 같은지 본다.
 모델 응답이 실패하면 `transcript` 줄의 `reason`에 공급자가 보낸 문구가 나온다. 한도·잔액·연결 문제이고 `fallback_model`이 있으면 대체 모델로 한 번 다시 점검한다.
 쓰는 접점 목록은 [docs/aside-interface.md](docs/aside-interface.md)에 있다.
 
@@ -368,6 +384,12 @@ keep_captures = false
 판정은 입력한 제목·학술대회명이 찾은 논문과 같은지를 직접 보지 않는다. 같은 논문인지는 두 조사와 대조 세션이 정한다.
 입력과 채택값이 다르면 `input_differences`와 `warnings`에 드러낸다. 저자는 한글·영문 표기 차이만으로도 다르게 나온다.
 
+## PDF·화면 읽기
+
+모든 조사 세션에 PDF·이미지는 파일로 받아 텍스트로 먼저 읽고(`aside.pdf.extractText`, 스캔본은 `renderPages`), 화면 캡처는
+그렇게 읽을 수 없을 때만 10초 제한을 두고 쓰라고 지시한다. 캡처가 실패하면 같은 화면을 다시 찍지 않고 다른 근거로 넘어간다.
+같은 Aside로 돈 조사 세션 기록에서 화면 캡처의 약 3분의 1이 시간 초과로 실패하고 한 번에 30초쯤 기다린 것을 줄이려는 지시다.
+
 ## 사람 확인 화면
 
 사람 확인 화면(CAPTCHA 등)을 만나면 확인 체크박스를 한 번 누르도록 모든 조사 세션에 지시하고,
@@ -380,7 +402,9 @@ keep_captures = false
 
 ## 기록과 개인정보
 
-- 실행 기록에는 입력, 지시문, 세션 기록 사본, 두 조사 결과, 다시 열기 요약이 남는다. `pubfinder-runs/`는 git에 올라가지 않는다.
+- 실행 기록에는 입력, 지시문, 세션 기록 사본(2.x는 `session.json`: 상태·모델·마지막 답·오류·턴별 사용량), 두 조사 결과, 다시 열기 요약이 남는다.
+  `pubfinder-runs/`는 git에 올라가지 않는다.
+- Aside 2.x의 사용량은 Aside 계정 DB(`~/.aside/u/0/state.db`)를 읽기 전용으로 열어 이 프로그램이 띄운 세션의 줄만 읽는다.
 - 다시 연 원문 본문은 `--keep-captures`일 때만 남긴다.
 - 파일 근거(PDF)를 받을 때 브라우저 로그인 쿠키를 싣지 않는다.
 - 공인 주소가 아닌 곳(내부망 등)은 다시 열지 않는다.

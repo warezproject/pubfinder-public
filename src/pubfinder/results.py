@@ -6,7 +6,9 @@
 
 from __future__ import annotations
 
+import difflib
 import json
+import re
 from datetime import date
 from typing import Any, Iterable
 from urllib.parse import urlsplit
@@ -27,6 +29,23 @@ MAX_TEXT = 4000
 MAX_EVIDENCE_TEXT = 16000
 MAX_EVIDENCE = 8
 MAX_RESULT_BYTES = 5 * 1024 * 1024
+# 세션이 64자리 입력 지문을 베끼다 몇 글자를 빠뜨리면 나머지가 맞는 결과도 버려졌다(2026-11-04 관측).
+# 결과 파일은 실행별 경로·run_id로 이미 이 실행에 묶여 있으므로 지문의 자잘한 복사 오류는 받고, 다른 입력의 지문은 거부한다.
+# 서로 다른 무작위 16진수 해시의 유사도는 0.3 안팎이다.
+_HEX = re.compile(r"[0-9a-f]{32,128}")
+ECHO_MAX_LENGTH_DIFFERENCE = 8
+ECHO_MIN_SIMILARITY = 0.9
+
+
+def echo_repaired(echoed: object, expected: object) -> bool:
+    """되풀이한 해시가 기대값과 다르지만 복사 오류로 볼 만큼 비슷한가."""
+    if not isinstance(echoed, str) or not isinstance(expected, str) or echoed == expected:
+        return False
+    if not _HEX.fullmatch(echoed) or not _HEX.fullmatch(expected):
+        return False
+    if abs(len(echoed) - len(expected)) > ECHO_MAX_LENGTH_DIFFERENCE:
+        return False
+    return difflib.SequenceMatcher(None, echoed, expected, autojunk=False).ratio() >= ECHO_MIN_SIMILARITY
 
 
 class ResultError(ValueError):
@@ -117,17 +136,25 @@ def _trail(value: object, notes: list[str]) -> list[dict]:
     return kept
 
 
-def _expect(value: dict, expected: dict[str, str]) -> None:
+def _expect(value: dict, expected: dict[str, str], *, echo: str = "") -> bool:
+    """봉투 칸이 기대값과 같은지 본다. `echo` 칸은 복사 오류를 받고 그때 True."""
+    repaired = False
     for key, wanted in expected.items():
-        if value.get(key) != wanted:
-            raise ResultError(f"result_{key}_mismatch")
+        if value.get(key) == wanted:
+            continue
+        if key == echo and echo_repaired(value.get(key), wanted):
+            repaired = True
+            continue
+        raise ResultError(f"result_{key}_mismatch")
+    return repaired
 
 
 def parse_primary_result(raw: bytes, *, run_id: str, input_fingerprint: str,
                          excluded: Iterable[str] = DEFAULT_EXCLUDED_DOMAINS) -> dict[str, Any]:
     value = _load(raw)
-    _expect(value, {"schema_version": PRIMARY_SCHEMA, "run_id": run_id, "input_fingerprint": input_fingerprint})
-    notes: list[str] = []
+    repaired = _expect(value, {"schema_version": PRIMARY_SCHEMA, "run_id": run_id,
+                               "input_fingerprint": input_fingerprint}, echo="input_fingerprint")
+    notes: list[str] = ["input_fingerprint_echo_repaired"] if repaired else []
     unknown = sorted(set(value) - {"schema_version", "run_id", "input_fingerprint", "outcome", "reason",
                                    "limitations", "trail", "identity", "event", "fields"})
     if unknown:

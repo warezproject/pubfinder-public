@@ -17,7 +17,7 @@ STATUS_LABELS = {
 
 CHECK_LABELS = {
     "settings": "조사 설정(모델·추론 강도)", "preflight": "Aside 준비(CLI·로그인·브라우저)", "version": "Aside 판",
-    "host_profiles": "브라우저 프로필", "repl_page_capture": "화면 다시 열기", "repl_file_capture": "PDF 받기",
+    "daemon_version": "Aside 앱(데몬) 판", "host_profiles": "브라우저 프로필", "repl_page_capture": "화면 다시 열기", "repl_file_capture": "PDF 받기",
     "exec_session_id": "짧은 세션 실행", "model_fallback": "대체 모델로 전환", "session_folder": "세션 폴더",
     "result_file": "결과 파일", "transcript": "모델 응답", "session_list": "세션 목록",
 }
@@ -29,6 +29,9 @@ HINTS = [
     ("aside_account_not_signed_in", "Aside CLI가 로그인되지 않았습니다. PowerShell에서 aside login을 실행하고 "
                                     "Aside 앱의 Settings > Account > Devices에서 승인하세요."),
     ("aside_browser_unavailable", "Aside 브라우저와 연결되지 않았습니다. Aside 앱을 껐다 켜고 다시 하세요."),
+    ("aside_daemon_version_mismatch", "Aside CLI와 Aside 앱(데몬)의 판이 다릅니다. Aside 앱을 완전히 끄고(트레이 아이콘 포함) "
+                                      "다시 켠 뒤 다시 하세요. 그래도 같으면 PowerShell에서 aside update를 실행하세요."),
+    ("session_connection", "Aside 조사 세션이 브라우저에 연결되지 못했습니다. Aside 앱을 완전히 끄고 다시 켠 뒤 다시 하세요."),
     ("aside_repl_timeout", "Aside 브라우저 응답이 늦습니다. Aside 앱을 껐다 켜고 다시 하세요."),
     ("out_of_credit", "모델 공급자 계정의 잔액(크레딧)이 부족합니다. 공급자 결제 화면에서 충전하거나, 설정 탭의 "
                       "'주 모델을 못 쓸 때 쓸 모델'에 Aside 앱에 연결한 다른 모델 이름을 적고 저장하세요."),
@@ -46,7 +49,8 @@ HINTS = [
     ("model_auth", "모델 공급자 연결이나 인증에 문제가 있습니다. Aside 앱 설정에서 그 공급자가 연결돼 있는지, "
                    "모델 이름이 Aside에 나온 그대로인지 확인하세요."),
     ("model_error", "모델 공급자가 오류를 냈습니다. 문구를 보고, 모델 이름이 Aside 앱에 나온 이름과 같은지 확인하세요."),
-    ("session_record_missing", "Aside가 세션 기록을 두는 곳이 바뀌었을 수 있습니다. pubfinder를 고쳐야 하니 알려 주세요."),
+    ("session_record_missing", "Aside 세션 기록(session inspect)을 읽지 못했습니다. Aside 판이 바뀌었을 수 있으니 "
+                               "aside update로 최신판을 받거나 pubfinder 새 판을 받으세요."),
     ("done_marker_missing", "모델이 점검 지시를 끝까지 따르지 않았습니다. 다시 하거나 다른 모델로 해 보세요."),
 ]
 

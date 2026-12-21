@@ -117,7 +117,7 @@ class Store:
         """화면에서 바꾼 값만 고치고 설정 파일의 다른 키는 그대로 둔다."""
         raw: dict[str, dict] = {"aside": {}, "research": {}}
         if self.config_path.is_file():
-            raw = tomllib.loads(self.config_path.read_text(encoding="utf-8"))
+            raw = tomllib.loads(self.config_path.read_text(encoding="utf-8-sig"))
             raw.setdefault("aside", {})
             raw.setdefault("research", {})
         for key, kind in EDITABLE_ASIDE.items():

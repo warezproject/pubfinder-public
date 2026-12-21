@@ -10,7 +10,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from pubfinder.cli import main
-from pubfinder.prompts import HUMAN_VERIFICATION_RULES
+from pubfinder.prompts import COMMON_RULES, HUMAN_VERIFICATION_RULES
 from pubfinder.runner import Run, RunOptions
 from pubfinder.verdict import RECONCILE_POLICY, STRING_POLICY, verify_result
 from tests import helpers as h
@@ -38,20 +38,26 @@ class HappyPathTests(unittest.TestCase):
             self.assertTrue(verify_result(result))
             folder = Path(result["run"]["out_dir"])
             for name in ("request.json", "preflight.json", "reconcile.json", "result.json", "captures/summary.json",
-                         "exec-primary/prompt.txt", "exec-review/session/messages.jsonl",
+                         "exec-primary/prompt.txt", "exec-review/session/session.json",
                          "exec-primary/session/result.json"):
                 self.assertTrue((folder / name).is_file(), name)
+            self.assertFalse((folder / "exec-review" / "session" / "messages.jsonl").exists())
             self.assertFalse(list((folder / "captures").glob("*.html")))
-            # 조사 세션에는 짧은 지시만 가고, 본문(공통 지시 포함)은 실행 기록 폴더의 지시 파일에 있다.
+            # 조사 세션에는 짧은 지시만 가고, 본문(공통 지시 포함)은 Aside 계정 폴더의 지시 파일에 있다(실행 기록에 사본).
+            # Aside 2.x 세션은 정해진 폴더 밖 파일을 읽지 못한다. 지시 파일은 세션이 끝나면 지운다.
+            account_runs = Path(settings.home) / "u" / "0" / "artifacts" / "cpf" / result["run"]["run_id"]
             for role in ("primary", "review"):
                 sent = (folder / f"exec-{role}" / "prompt.txt").read_text(encoding="utf-8")
                 body = (folder / f"exec-{role}" / "instructions.txt").read_text(encoding="utf-8")
                 self.assertLess(len(sent), 1500)
-                self.assertIn((folder / f"exec-{role}" / "instructions.txt").resolve().as_posix(), sent)
+                self.assertIn((account_runs / role / "instructions.txt").resolve().as_posix(), sent)
+                self.assertFalse((account_runs / role / "instructions.txt").exists())
                 self.assertIn(h.TITLE, sent)
                 self.assertNotIn("[보고서 관찰 규칙]", sent)
-                self.assertTrue(body.startswith(HUMAN_VERIFICATION_RULES))
+                self.assertTrue(body.startswith(COMMON_RULES))
                 self.assertIn(f"./artifacts/cpf/{result['run']['run_id']}/{role}/result.json", body)
+            # 계정 폴더의 이 실행 전용 폴더는 결과를 복사한 뒤 지운다.
+            self.assertFalse(account_runs.exists())
             self.assertNotIn(h.make_test_query().fingerprint(),
                              (folder / "exec-review" / "prompt.txt").read_text(encoding="utf-8"))
             reconcile_prompt = (folder / "exec-reconcile" / "prompt.txt").read_text(encoding="utf-8")
@@ -63,8 +69,34 @@ class HappyPathTests(unittest.TestCase):
                 self.assertEqual(call[call.index("--effort") + 1], "medium")
                 self.assertEqual(call[call.index("--profile") + 1], "00000000-0000-0000-0000-000000000001")
             self.assertEqual(result["run"]["sessions"]["primary"]["model_verification"], "matched")
+            # 2.x: 사용량은 계정 DB의 턴 기록에서, 세션 상태는 session inspect에서 읽는다.
+            self.assertEqual(result["run"]["sessions"]["primary"]["transcript_source"], "session_inspect")
+            self.assertEqual(result["run"]["sessions"]["primary"]["usage"]["cost_total"], 0.011)
+            self.assertEqual(result["run"]["sessions"]["primary"]["usage"]["total_tokens"], 135)
             self.assertNotEqual(result["run"]["sessions"]["primary"]["session_id"],
                                 result["run"]["sessions"]["review"]["session_id"])
+
+    def test_aside_v1_session_record_still_works(self):
+        scene = scenes.default_scene()
+        scene["aside_v1"] = True
+        with scenes.fake_aside(scene) as (settings, root, _):
+            result = run(settings, root)
+            self.assertEqual(result["status"], "verified", result.get("warnings"))
+            folder = Path(result["run"]["out_dir"])
+            self.assertTrue((folder / "exec-review" / "session" / "messages.jsonl").is_file())
+            primary = result["run"]["sessions"]["primary"]
+            self.assertEqual((primary["transcript_source"], primary["model_verification"]),
+                             ("messages.jsonl", "matched"))
+            self.assertEqual(primary["usage"]["cost_total"], 0.01)
+
+    def test_fingerprint_copy_error_is_accepted_and_noted(self):
+        scene = scenes.default_scene()
+        # 세션이 64자리 지문의 가운데 여섯 글자를 빠뜨렸다.
+        scene["exec"]["primary"]["fingerprint_copy_error"] = True
+        with scenes.fake_aside(scene) as (settings, root, _):
+            result = run(settings, root)
+            self.assertEqual(result["status"], "verified", result.get("reason"))
+            self.assertTrue(any("input_fingerprint_echo_repaired" in note for note in result["warnings"]))
 
     def test_instructions_file_off_sends_whole_prompt(self):
         with scenes.fake_aside(scenes.default_scene()) as (settings, root, _):
@@ -220,6 +252,25 @@ class FailureTests(unittest.TestCase):
         with scenes.fake_aside(scene) as (settings, root, _):
             self.assertEqual(run(settings, root)["reason"], "primary:research_unavailable")
 
+    def test_session_connection_failure_is_not_a_model_problem(self):
+        scene = scenes.default_scene()
+        scene["exec"]["primary"] = {"session_connection_error": True}
+        with scenes.fake_aside(scene) as (settings, root, calls):
+            result = run(replace(settings, fallback_model="backup-provider/backup-model"), root)
+            self.assertEqual(result["reason"], "primary:research_unavailable:session_connection")
+            self.assertIsNone(result["run"]["model_fallback"])
+            self.assertNotIn("backup-provider/backup-model",
+                             [call[call.index("--model") + 1] for call in exec_calls(calls)])
+
+    def test_unavailable_model_v2_message_switches_to_fallback(self):
+        scene = scenes.default_scene()
+        scene["unavailable_models"] = ["fake-provider/fake-model"]
+        with scenes.fake_aside(scene) as (settings, root, _):
+            result = run(replace(settings, fallback_model="backup-provider/backup-model"), root)
+            self.assertEqual(result["status"], "verified", result.get("reason"))
+            self.assertEqual(result["run"]["model_fallback"]["reason"], "auth")
+            self.assertIn("is not available for this account", result["run"]["model_fallback"]["message"])
+
     def test_usage_limit(self):
         scene = scenes.default_scene()
         scene["exec"]["primary"] = {"errors": ["429 You have hit your usage limit"], "work": False,
@@ -345,6 +396,22 @@ class CommandLineTests(unittest.TestCase):
             saved["proof"]["verdict"]["accepted"]["venue_name"] = "Changed"
             path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
             self.assertEqual(main(["verify", str(path)]), 1)
+
+    def test_redirected_output_is_utf8(self):
+        # 한국어 Windows에서 출력을 파일로 돌리면 cp949라 요약의 ✓를 쓰지 못하고 조사 뒤에 멈췄다(0.2.0, exe 명령줄).
+        import io
+        import sys
+        from unittest import mock
+
+        from pubfinder import cli
+
+        raw = io.BytesIO()
+        stream = io.TextIOWrapper(raw, encoding="cp949")
+        with mock.patch.object(sys, "stdout", stream):
+            cli._utf8_when_redirected()
+            print("✓ 발표일")
+            sys.stdout.flush()
+        self.assertEqual(raw.getvalue().decode("utf-8").strip(), "✓ 발표일")
 
     def test_model_is_required(self):
         self.assertEqual(main(["search", "--title", h.TITLE, "--venue", h.VENUE, "--author", "A",

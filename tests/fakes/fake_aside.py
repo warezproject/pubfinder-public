@@ -1,5 +1,9 @@
 """시험용 가짜 Aside CLI. 실제 Aside와 같은 명령 모양을 받아 정해 둔 장면(scenario JSON)대로 답한다.
 
+기본은 Aside 2.x처럼 군다: 세션 폴더에 messages.jsonl을 남기지 않고, 세션 상태는 `session inspect --json`,
+턴 기록(모델·사용량)은 계정 폴더의 `state.db`(session_turns 표)에 남긴다. 장면에 "aside_v1": true면 1.x처럼
+세션 폴더에 messages.jsonl을 남긴다.
+
 환경 변수
 - CPF_FAKE_SCENARIO: 장면 파일 경로
 - CPF_FAKE_HOME: 가짜 Aside 홈(세션 폴더가 여기에 생긴다)
@@ -13,6 +17,7 @@ import json
 import os
 import re
 import secrets
+import sqlite3
 import sys
 import time
 from pathlib import Path
@@ -86,6 +91,68 @@ CREDIT_ERROR = ('400 {"type":"error","error":{"type":"invalid_request_error","me
                 '"request_id":"req_fake"}')
 
 
+def v1() -> bool:
+    return bool(scenario().get("aside_v1"))
+
+
+def _inspect_file(session_id: str) -> Path:
+    return home() / "fake-inspect" / f"{session_id}.json"
+
+
+def _save_inspect(session_id: str, *, model: str, status: str, answer: str, error: str) -> None:
+    provider, _, model_id = model.rpartition("/")
+    path = _inspect_file(session_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"session": {"id": session_id, "status": status, "ephemeral": True,
+                                            "model": {"provider": provider, "modelId": model_id}},
+                                "answer": answer or None, "error": error or None}, ensure_ascii=False),
+                    encoding="utf-8")
+
+
+def _save_turn(session_id: str, *, model: str, final_text: str, work: bool) -> None:
+    """2.x 계정 DB의 턴 한 줄. 모델이 일하지 않은 세션은 턴을 남기지 않는다."""
+    if not work and not final_text:
+        return
+    provider, _, model_id = model.rpartition("/")
+    usage = {"input": 110, "output": 25, "cacheRead": 0, "cacheWrite": 0, "totalTokens": 135,
+             "cost": {"total": 0.011}}
+    message = [{"role": "assistant", "content": [{"type": "text", "text": final_text}], "provider": provider,
+                "model": model_id, "stopReason": "stop"}]
+    connection = sqlite3.connect(home() / "state.db", timeout=20)
+    try:
+        connection.execute("CREATE TABLE IF NOT EXISTS session_turns (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                           "session_id TEXT NOT NULL, user_message TEXT NOT NULL DEFAULT '[]', "
+                           "final_assistant_message TEXT, token_usage TEXT NOT NULL, aborted_at INTEGER, "
+                           "abort_reason TEXT)")
+        connection.execute("INSERT INTO session_turns (session_id, final_assistant_message, token_usage) VALUES "
+                           "(?, ?, ?)", (session_id, json.dumps(message, ensure_ascii=False), json.dumps(usage)))
+        connection.commit()
+    finally:
+        connection.close()
+
+
+def _record(folder: Path, session_id: str, *, model: str, final_text: str, errors: list[str], work: bool) -> None:
+    if v1():
+        _messages(folder, model=model, final_text=final_text, errors=errors, work=work)
+        return
+    _save_turn(session_id, model=model, final_text=final_text, work=work)
+    _save_inspect(session_id, model=model, status="errored" if errors and not final_text else "idle",
+                  answer=final_text, error=errors[0] if errors else "")
+
+
+def inspect(args: list[str]) -> int:
+    if v1():
+        print("unknown command", file=sys.stderr)
+        return 2
+    ids = [arg for arg in args[2:] if re.fullmatch(r"[0-9a-f]{16}", arg)]
+    path = _inspect_file(ids[0]) if ids else None
+    if path is None or not path.is_file():
+        print("Error: session not found", file=sys.stderr)
+        return 1
+    print(path.read_text(encoding="utf-8"))
+    return 0
+
+
 def _messages(folder: Path, *, model: str, final_text: str, errors: list[str], work: bool) -> None:
     rows = []
     if work:
@@ -148,20 +215,33 @@ def exec_session(args: list[str]) -> int:
     sys.stderr.write(f"created new session: {session_id}\n")
     sys.stderr.flush()
     if model in (data.get("unavailable_models") or []):
-        # 2026-11-25 실제 Aside: 세션을 만든 뒤 표준오류에 오류 줄을 쓰고 종료 코드 1로 끝난다. 세션 기록은 없다.
-        sys.stderr.write(f"\n • Error Requested model {model} is not available for this account. "
-                         "Connect the provider or choose an available model.\n")
+        if v1():
+            # 2026-11-25 실제 Aside 1.x: 세션을 만든 뒤 표준오류에 오류 줄을 쓰고 종료 코드 1로 끝난다. 세션 기록은 없다.
+            sys.stderr.write(f"\n • Error Requested model {model} is not available for this account. "
+                             "Connect the provider or choose an available model.\n")
+            return 1
+        # 2026-12-21 실제 Aside 2.x: 문구가 짧아졌고 세션은 errored로 남는다.
+        message = f"Model {model} is not available for this account."
+        _save_inspect(session_id, model=model, status="errored", answer="", error=message)
+        sys.stderr.write(f"\n • Error {message}\n")
+        return 1
+    if plan.get("session_connection_error"):
+        message = "Failed to connect chat websocket"
+        _save_inspect(session_id, model=model, status="errored", answer="", error=message)
+        sys.stderr.write(f"\n • Error {message}\n")
         return 1
     if unreadable:
-        _messages(folder, model=model, final_text=f"INSTRUCTIONS_UNREADABLE {run_id}", errors=[], work=True)
+        final = f"INSTRUCTIONS_UNREADABLE {run_id}"
+        _record(folder, session_id, model=model, final_text=final, errors=[], work=True)
+        print(final)
         return 0
     if model in (data.get("out_of_credit_models") or []):
         # 2026-11-25 실제 세션 기록처럼 모델 이름이 붙은 오류 한 줄만 남기고 끝난다.
-        _messages(folder, model=model, final_text="", errors=[CREDIT_ERROR], work=False)
+        _record(folder, session_id, model=model, final_text="", errors=[CREDIT_ERROR], work=False)
         return 0
     if model in (plan.get("errors_for_models") or {}):
         # 이 역할에서 이 모델만 공급자 오류로 끝난다(한도 등).
-        _messages(folder, model=model, final_text="", errors=plan["errors_for_models"][model], work=False)
+        _record(folder, session_id, model=model, final_text="", errors=plan["errors_for_models"][model], work=False)
         return 0
     values = {"run_id": run_id}
     for key, pattern in (("input_fingerprint", r'"input_fingerprint": "([0-9a-f]{64})"'),
@@ -175,6 +255,8 @@ def exec_session(args: list[str]) -> int:
             return 1
         time.sleep(0.1)
     result = plan.get("result")
+    if plan.get("fingerprint_copy_error") and values.get("input_fingerprint"):
+        values["input_fingerprint"] = values["input_fingerprint"][:20] + values["input_fingerprint"][26:]
     if result is not None and path:
         target = folder / path.group(1)[2:]
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -182,11 +264,12 @@ def exec_session(args: list[str]) -> int:
     final_text = plan.get("final_text", f"RESEARCH_DONE {run_id}")
     if isinstance(final_text, dict):
         final_text = "대조 결과입니다.\n" + json.dumps(final_text, ensure_ascii=False)
-    _messages(folder, model=plan.get("model_used", model), final_text=final_text, errors=plan.get("errors", []),
-              work=plan.get("work", True))
+    _record(folder, session_id, model=plan.get("model_used", model), final_text=final_text,
+            errors=plan.get("errors", []), work=plan.get("work", True))
     if plan.get("purge_session_folder"):
-        # 세션이 끝나자마자 세션 폴더가 지워지는 Aside 판을 흉내 낸다.
-        (folder / "messages.jsonl").unlink()
+        # 세션이 끝나자마자 세션 기록이 사라지는 Aside 판을 흉내 낸다(1.x 세션 폴더 삭제, 2.x inspect 실패).
+        (folder / "messages.jsonl").unlink(missing_ok=True)
+        _inspect_file(session_id).unlink(missing_ok=True)
     print(final_text)
     return 0
 
@@ -214,9 +297,13 @@ def main() -> int:
     if args[:2] == ["session", "stop"]:
         (Path(os.environ["CPF_FAKE_HOME"]) / f"stop-{args[-1]}").write_text("stop", encoding="utf-8")
         return 0
+    if args[:2] == ["session", "inspect"]:
+        return inspect(args)
     if args[:2] == ["session", "list"]:
+        if not v1():
+            print("ID\tSTATUS\tTYPE\tTITLE\tUPDATED")
         for folder in sorted((home() / "sessions").glob("*_*")):
-            print(f"{folder.name.split('_', 1)[1]} running")
+            print(f"{folder.name.split('_', 1)[1]}\trunning\tephemeral\tNew Session\t2026-01-01T00:00:00.000Z")
         return 0
     print("unknown command", file=sys.stderr)
     return 2

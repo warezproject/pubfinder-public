@@ -5,7 +5,7 @@
 - 저장소 안 `.venv-build` 가상환경에서 빌드한다(전역 Python은 건드리지 않는다). PyInstaller와 pypdf는 없을 때만
   PyPI에서 설치하고, 이 프로그램은 설치하지 않고 저장소의 `src`를 그대로 넣는다.
 - 결과: `dist/pubfinder.exe`, `dist/pubfinder-windows.zip`(exe, 처음 쓰는 법, 제3자 고지, licenses 폴더).
-- 제3자 고지에는 exe에 함께 들어가는 구성 요소(Python과 그에 딸린 OpenSSL·libffi·bzip2·xz·expat·libmpdec,
+- 제3자 고지에는 exe에 함께 들어가는 구성 요소(Python과 그에 딸린 OpenSSL·libffi·bzip2·xz·expat·libmpdec·SQLite,
   Tcl/Tk, pypdf, PyInstaller 부트로더, Microsoft C 런타임)의 판과 라이선스를 적고, 원문은 licenses 폴더에 넣는다.
 - 라이선스 원문은 `scripts/third_party/`에 둔다. 빌드에 쓰는 Python의 판이 원문의 판과 다르면 빌드하지 않는다.
 - exe를 더블클릭하면 pubfinder 창(tkinter)이 뜬다. 웹 브라우저나 서버는 쓰지 않는다. 설정과 결과는 exe가 있는 폴더에 남는다.
@@ -38,14 +38,15 @@ LICENSE_SOURCES = {
 }
 EXPECTED = {"python": "3.11.9", "tcl": "8.6.12", "openssl": "3.0.13"}
 # 빌드용 Python에서 exe에 들어가는 구성 요소의 판을 읽는다.
-_PROBE = ("import json, platform, ssl, pyexpat, decimal, tkinter; print(json.dumps({"
+_PROBE = ("import json, platform, ssl, pyexpat, decimal, sqlite3, tkinter; print(json.dumps({"
           "'python': platform.python_version(), 'tcl': tkinter.Tcl().call('info', 'patchlevel'), "
           "'openssl': ssl.OPENSSL_VERSION.split()[1], 'expat': pyexpat.EXPAT_VERSION.removeprefix('expat_'), "
-          "'mpdec': decimal.__libmpdec_version__}))")
+          "'mpdec': decimal.__libmpdec_version__, 'sqlite': sqlite3.sqlite_version}))")
 GUIDE = """pubfinder 처음 쓰는 법
 
 1. Aside를 설치하고 로그인한 뒤, Aside 앱 설정에서 조사에 쓸 모델 공급자를 연결한다.
    Aside CLI도 로그인한다(PowerShell에서 aside login 뒤 Aside 앱 Settings > Account > Devices에서 승인).
+   이 판(0.3.0)은 Aside 2.x에 맞췄다. aside --version이 1.로 시작하면 aside update로 올린다.
 2. 이 폴더의 pubfinder.exe를 더블클릭한다.
    처음 실행할 때 Windows의 PC 보호 화면이 뜨면 추가 정보를 누르고 실행을 누른다.
 3. pubfinder 창이 뜬다. 설정 탭에서 모델을 확인하고 추론 강도를 골라 저장한 뒤 점검을 누른다.
@@ -55,6 +56,8 @@ GUIDE = """pubfinder 처음 쓰는 법
 5. 끝낼 때는 창을 닫는다. 조사 중이면 멈출지 묻고, 진행 중인 Aside 세션을 멈춘 뒤 끝난다.
 
 설정(pubfinder.local.toml)과 결과(pubfinder-runs 폴더)는 이 폴더에 남는다.
+점검·조사를 창 없이 하려면 PowerShell에서 Start-Process -Wait -NoNewWindow .\\pubfinder.exe -ArgumentList 'check-aside'
+처럼 부른다(search, verify도 된다. 자세한 것은 아래 주소의 README).
 새 판을 다른 폴더에 풀면 설정을 다시 정하거나 예전 폴더의 pubfinder.local.toml을 옮겨 온다.
 조사에는 Aside에 연결한 모델의 사용료가 든다(한 건 평균 약 0.35달러).
 exe에 함께 든 제3자 소프트웨어는 제3자 고지.txt와 licenses 폴더에 적었다.
@@ -116,6 +119,8 @@ def third_party_notices(found: dict[str, str], licenses: dict[str, str]) -> str:
         ("libffi 3.4.4", "MIT", "libffi-3.4.4-LICENSE.txt"),
         ("bzip2 1.0.8", "bzip2 License(BSD 계열)", "bzip2-1.0.8-LICENSE.txt"),
         ("xz(liblzma) 5.2.5", "퍼블릭 도메인", "xz-5.2.5-COPYING.txt"),
+        # Aside 2.x 세션의 사용량을 계정 DB에서 읽으려고 sqlite3를 쓴다(0.3.0부터).
+        (f"SQLite {found.get('sqlite', '')}".strip(), "퍼블릭 도메인(https://sqlite.org/copyright.html)", ""),
         (f"Tcl {found['tcl']}", "Tcl/Tk License(BSD 계열)", "tcl-8.6.12-license.txt"),
         (f"Tk {found['tcl']}", "Tcl/Tk License(BSD 계열)", "tk-8.6.12-license.txt"),
         (f"pypdf {pypdf.split('-')[1] if pypdf else ''}", "BSD-3-Clause", pypdf),

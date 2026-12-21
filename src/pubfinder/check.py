@@ -2,6 +2,7 @@
 
 기본 점검은 모델을 부르지 않는다(판 읽기, 로그인 상태, 프로필, REPL 연결, 공개 화면·파일 다시 열기).
 `with_exec`면 웹을 쓰지 않는 짧은 세션 하나를 띄워 세션 ID 읽기·결과 파일·세션 기록 접점까지 본다(모델 사용량을 쓴다).
+세션 기록은 Aside 1.x면 세션 폴더의 messages.jsonl, 2.x면 `session inspect --json`과 계정 DB의 턴 기록이다.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ from typing import Any
 
 from .aside import transcript
 from .aside.capture import Capturer
-from .aside.client import AsideClient
+from .aside.client import AsideClient, major
 from .aside.settings import AsideSettings
 from .prompts import DONE_MARKER
 
@@ -36,6 +37,9 @@ def check_aside(settings: AsideSettings, *, with_exec: bool = False, out_dir: Pa
     record("preflight", preflight.get("status") == "ready", preflight)
     version = preflight.get("version") or client.version()
     record("version", bool(version), version)
+    daemon = preflight.get("daemon_version", "") if "daemon_version" in preflight else client.daemon_version()
+    if daemon:
+        record("daemon_version", major(daemon) == major(version), {"cli": version, "daemon": daemon})
     if preflight.get("status") == "ready":
         profile = client.discover_profile()
         record("host_profiles", True, profile or "프로필이 하나로 정해지지 않아 기본 프로필을 씁니다")
@@ -89,7 +93,7 @@ def _check_exec(client: AsideClient, out_dir: Path, record: Any) -> None:
         record("result_file", False, {"kind": kind, "reason": "모델 응답이 실패해 결과 파일이 만들어지지 않았습니다"})
     else:
         record("result_file", False, {"kind": "result_missing", "reason": "세션이 지시한 결과 파일을 남기지 않았습니다"})
-    detail = {key: summary.get(key) for key in ("models", "model_verification", "errors", "error_kind")}
+    detail = {key: summary.get(key) for key in ("models", "model_verification", "errors", "error_kind", "source")}
     record("transcript", answered, {**detail, "kind": kind, "reason": reason} if kind else detail)
     status = client.session_status(str(result.get("session_id") or ""))
     record("session_list", status not in {"unknown"}, status)
@@ -103,6 +107,8 @@ def _problem(record: dict, summary: dict, timeout: float) -> tuple[str, str]:
         return "model_out_of_credit", f"공급자 잔액 부족: {message}"
     if summary.get("error_kind") == "usage_limit":
         return "model_usage_limit", f"공급자 사용량 한도: {message}"
+    if summary.get("error_kind") == "session_connection":
+        return "session_connection", f"조사 세션이 브라우저에 연결되지 못했습니다: {message}"
     if summary.get("error_kind") == "auth":
         return "model_auth", f"공급자 연결·인증 오류: {message}"
     if errors:
@@ -110,5 +116,5 @@ def _problem(record: dict, summary: dict, timeout: float) -> tuple[str, str]:
     if record.get("termination") in {"timeout", "cancelled"}:
         return "incomplete", f"점검 세션이 {int(timeout)}초 안에 끝나지 않았습니다"
     if not summary.get("available"):
-        return "session_record_missing", "Aside 세션 기록(messages.jsonl)을 찾지 못했습니다"
+        return "session_record_missing", "Aside 세션 기록(messages.jsonl 또는 session inspect)을 읽지 못했습니다"
     return "done_marker_missing", "모델이 점검 지시를 끝까지 따르지 않았습니다(끝 표시 없음)"
