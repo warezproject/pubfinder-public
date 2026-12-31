@@ -36,7 +36,18 @@ REASON_TEXT = {
     "classification_direct_evidence_missing": "국내·국제 성격을 밝힌 인용이 없음",
     "classification_ambiguous": "국내·국제 구분이 분명하지 않음",
     "research_unconfirmed": "조사가 확인하지 못함",
+    "confirmation_unconfirmed": "한쪽 조사만 값을 냈고 확인 조사도 확인하지 못함",
+    "confirmation_reconcile_disagree": "한쪽 조사만 값을 냈고 확인 조사의 값은 다름",
+    "confirmation_year_mismatch": "확인 조사를 거쳤지만 날짜의 연도가 행사연도와 맞는지 확인되지 않음",
 }
+
+
+def reason_text(rule: str) -> str:
+    if rule.startswith("confirmation_") and rule not in REASON_TEXT:
+        base = rule.removeprefix("confirmation_")
+        return "확인 조사 뒤에도 채택하지 않음: " + REASON_TEXT.get(base, base)
+    return REASON_TEXT.get(rule, rule)
+
 
 STATUS_TEXT = {
     "verified": "같은 논문의 발표일·제목까지 확인됨",
@@ -135,12 +146,16 @@ def build_result(query: Query, *, bundle: dict, verdict: dict, run: dict, captur
             "status": "adopted" if entry.get("adopted") else "not_adopted",
             "value": entry.get("value", ""),
             "reason": "" if entry.get("adopted") else rule,
-            "reason_text": "" if entry.get("adopted") else REASON_TEXT.get(rule, rule),
+            "reason_text": "" if entry.get("adopted") else reason_text(rule),
             "evidence": {**{key: (entry.get("evidence") or {}).get(key, "") for key in
                             ("url", "quote", "locator", "scope")},
                          "quote_verified": bool(entry.get("quote_verified"))} if entry.get("adopted") else {},
             "candidates": {"primary": _candidate(claims[0]), "review": _candidate(claims[1])},
         }
+        if name in ((bundle.get("confirmation") or {}).get("targets") or {}).get("fields", []):
+            item["candidates"]["confirm"] = _candidate(bundle["confirmation"]["report"]["fields"].get(name, {}))
+        if entry.get("adopted") and rule.startswith("confirmation_"):
+            item["adopted_by"] = "confirmation"
         if COUNTRY_CODE_KEY in entry:
             item[COUNTRY_CODE_KEY] = entry[COUNTRY_CODE_KEY]
         if "reconcile" in entry:
@@ -170,6 +185,8 @@ def build_result(query: Query, *, bundle: dict, verdict: dict, run: dict, captur
             "core_verified": bool(verdict.get("core_verified")),
             "adopted": sorted(verdict.get("accepted") or {}),
             "adopted_count": len(verdict.get("accepted") or {}),
+            "adopted_by_confirmation": list((verdict.get("confirmation") or {}).get("adopted") or []),
+            "identity_by_confirmation": bool((verdict.get("confirmation") or {}).get("identity")),
         },
         "fields": fields,
         "conflicts": verdict.get("conflicts") or {},
@@ -213,12 +230,14 @@ def render_text(result: dict) -> str:
     else:
         summary = result.get("summary") or {}
         lines.append(f"판정 정책: {summary.get('policy')} · 같은 논문 합의: {'예' if summary.get('identity_agreed') else '아니오'}"
+                     f"{'(확인 조사)' if summary.get('identity_by_confirmation') else ''}"
                      f" · 채택 {summary.get('adopted_count', 0)}/{len(FIELDS)}")
         for name in FIELDS:
             item = (result.get("fields") or {}).get(name) or {}
             if item.get("status") == "adopted":
                 code = f" [{item[COUNTRY_CODE_KEY]}]" if item.get(COUNTRY_CODE_KEY) else ""
                 verified = "인용 확인" if (item.get("evidence") or {}).get("quote_verified") else "인용 미확인"
+                verified += ", 확인 조사로 채택" if item.get("adopted_by") == "confirmation" else ""
                 lines.append(f"  ✓ {item['label']}: {item['value']}{code} ({verified}) {item['evidence'].get('url', '')}")
             else:
                 lines.append(f"  · {item.get('label', name)}: 미채택 - {item.get('reason_text', '')}")

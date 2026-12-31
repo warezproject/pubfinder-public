@@ -221,6 +221,15 @@ class ReconcileTests(unittest.TestCase):
                              "fields": {}})
         with self.assertRaises(ValueError):
             parse_reconcile({"schema_version": "other", "fields": {}})
+        # 하위 객체가 JSON 문자열로 오면 한 번만 푼다. 두 번 감싼 것과 잘린 것은 거부한다.
+        head = {"schema_version": "cpf-conference-reconcile-v1", "identity": '{"decision": "agree"}'}
+        fields = '{"location": {"decision": "agree", "reason": ""}}'
+        parsed = parse_reconcile({**head, "fields": fields})
+        self.assertEqual((parsed["identity"]["decision"], parsed["fields"]["location"]["decision"]),
+                         ("agree", "agree"))
+        for broken in (json.dumps(fields), fields[:-3]):
+            with self.assertRaises(ValueError):
+                parse_reconcile({**head, "fields": broken})
 
     def test_json_inside_prose_and_fence(self):
         text = '설명입니다.\n```json\n{"schema_version": "cpf-conference-reconcile-v1", "fields": {"a": {}}}\n```'

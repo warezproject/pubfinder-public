@@ -7,7 +7,10 @@
 2. Aside 세션 두 개를 동시에 돌린다. 서로의 답은 보지 못한다. 결과는 세션 폴더의 JSON 파일로 받는다.
 3. 2차 조사가 원문 근거를 하나도 남기지 않았으면 같은 지시로 한 번 다시 돌린다.
 4. 두 결과의 근거 주소를 Aside 브라우저로 다시 열어 인용이 원문에 있는지 본다.
-5. 웹을 쓰지 않는 Aside 세션 하나가 두 결과를 항목별로 대조한다. 답을 못 얻으면 문자열 일치 정책으로 판정한다.
+   그 전에, 한쪽 조사만 값을 낸 항목이 있으면(설정 `confirmation`) 근거 위치만 주고 값은 알려 주지 않는 세 번째 세션이
+   같은 자리를 다시 읽는다. 이 세션이 실패해도 조사는 그대로 이어진다.
+5. 웹을 쓰지 않는 Aside 세션 하나가 두 결과를 항목별로 대조한다. 답의 형식이 틀리면 한 번 다시 대조하고, 그래도 답을 못 얻으면 문자열 일치 정책으로 판정한다.
+   확인 조사를 했으면 값을 낸 쪽 관찰과 확인 보고를 한 번 더 대조한다.
 6. 판정해 결과 JSON을 돌려준다.
 
 실행 기록은 `out_dir/<run_id>/`에 남는다(지시문, 세션 실행 기록, 세션 기록 사본, 결과 파일, 캡처 요약).
@@ -32,10 +35,12 @@ from .aside import transcript
 from .aside.capture import Capturer
 from .aside.client import AsideClient
 from .aside.settings import AsideSettings
+from .confirmation import confirmation_hints, confirmation_targets, has_targets, one_sided_composite
 from .output import build_result, failure_result
 from .prompts import (
     INSTRUCTIONS_FILE,
     UNREADABLE_MARKER,
+    build_confirmation_prompt,
     build_pointer_prompt,
     build_primary_prompt,
     build_review_prompt,
@@ -44,11 +49,21 @@ from .prompts import (
 from .query import Query
 from .quotes import capture_summary
 from .reconcile import build_reconcile_prompt, first_json_object, parse_reconcile
-from .results import ResultError, evidence_urls, has_evidence, parse_primary_result, parse_review_result
+from .results import (
+    ResultError,
+    evidence_urls,
+    has_evidence,
+    parse_confirmation_result,
+    parse_primary_result,
+    parse_review_result,
+)
 from .sources import DEFAULT_EXCLUDED_DOMAINS
 from .verdict import judge, make_bundle, report
 
 RECONCILE_MIN_SECONDS = 30.0
+# 확인 조사에 줄 최소 시간과, 그 뒤의 다시 열기·대조에 남겨 둘 시간(초). 모자라면 확인 조사를 건너뛴다.
+CONFIRM_MIN_SECONDS = 120.0
+CONFIRM_RESERVE_SECONDS = 180.0
 RUN_ID = re.compile(r"\d{8}T\d{6}-[0-9a-f]{8}")
 
 
@@ -60,6 +75,8 @@ class RunOptions:
     # 한 건 전체 상한(초). 세션 실행·재시도·다시 열기·대조가 모두 이 안에서 돈다.
     run_deadline: float = 3600.0
     keep_captures: bool = False
+    # 한쪽 조사만 찾은 항목을 세 번째 세션으로 확인한다(2026-12-31 사용자 지시). 끄면 세션 두 개로만 조사한다.
+    confirmation: bool = True
     extra: dict = field(default_factory=dict)
 
 
@@ -226,7 +243,7 @@ class Run:
             "elapsed_seconds": round(self.clock() - self.started, 3), "sessions": dict(self.records),
             "settings": {"korean_place_as_korea": self.options.korean_place_as_korea,
                          "excluded_domains": list(self.options.excluded_domains),
-                         "run_deadline": self.options.run_deadline},
+                         "run_deadline": self.options.run_deadline, "confirmation": self.options.confirmation},
         }
 
     def _finish(self, result: dict) -> dict:
@@ -315,17 +332,30 @@ class Run:
                                 session_id=self.sessions.get("primary", ""))
         review_report = report("review", review["observations"], run_id=self.run_id,
                                session_id=self.sessions.get(review_role, ""), review_run_id=self.review_run_id)
-        urls = evidence_urls(primary["observations"], review["observations"])
+        confirmation, confirm_note = self._confirm(source, primary["outcome"], primary_report, review_report)
+        if self.cancel.is_set():
+            return self._fail("confirm:incomplete", preflight, partial={"primary": primary})
+        reports = [primary_report, review_report, *([confirmation["report"]] if confirmation else [])]
+        urls = _capture_order(reports, confirmation)
         self.progress(f"근거 주소 {min(len(urls), 20)}개 다시 여는 중")
         captures = self.capturer.capture_all(urls, deadline=self.deadline, clock=self.clock)
-        summary = capture_summary([primary_report, review_report], captures)
+        summary = capture_summary(reports, captures)
         self._save_captures(captures, summary)
         self.progress("두 조사 대조 중")
-        decisions, reconcile_status = self._reconcile(source, primary, primary_report, review_report)
+        decisions, reconcile_status = self._reconcile(source, primary["outcome"], primary_report, review_report)
+        if confirmation and decisions is not None:
+            self.progress("확인 조사 대조 중")
+            composite = one_sided_composite(primary_report, review_report, confirmation["targets"],
+                                            year=str(source.get("year") or ""))
+            confirmation["reconcile"], confirm_note["reconcile_status"] = self._reconcile(
+                source, primary["outcome"], composite, confirmation["report"], role="reconcile-confirm")
+            if confirmation["reconcile"] is None:
+                self.warnings.append("확인 조사의 대조 답을 쓰지 못해 한쪽만 찾은 항목은 채택하지 않았습니다"
+                                     f"({confirm_note['reconcile_status']}).")
         bundle = make_bundle(source, outcome=primary["outcome"], review_run_id=self.review_run_id,
                              primary=primary_report, review=review_report, captures=summary, reconcile=decisions,
                              korean_place_as_korea=options.korean_place_as_korea,
-                             excluded_domains=tuple(options.excluded_domains))
+                             excluded_domains=tuple(options.excluded_domains), confirmation=confirmation)
         verdict = judge(bundle)
         if reconcile_status != "parsed":
             self.warnings.append(f"대조 답을 쓰지 못해 문자열 일치 정책으로 판정했습니다({reconcile_status}).")
@@ -334,6 +364,7 @@ class Run:
             self.warnings.append(f"차단돼 다시 열지 못한 근거 주소 {len(blocked)}개가 있습니다.")
         self._note_fallback()
         run = {**self._run_info(preflight), "reconcile_status": reconcile_status, "review_retry": retry,
+               "confirmation": confirm_note,
                "primary_outcome_reason": primary["reason"], "trail": primary["trail"]}
         return self._finish(build_result(self.query, bundle=bundle, verdict=verdict, run=run, captures=summary,
                                          warnings=self.warnings))
@@ -373,35 +404,96 @@ class Run:
         self.warnings += [f"2차 재조사 결과: {note}" for note in retried["notes"]]
         return retried, "review-retry", retry
 
-    def _reconcile(self, source: dict, primary: dict, primary_report: dict, review_report: dict
-                   ) -> tuple[dict | None, str]:
+    def _confirm(self, source: dict, outcome: str, primary: dict, review: dict) -> tuple[dict | None, dict]:
+        """한쪽만 찾은 항목의 같은 자리 확인 조사. (판정 묶음에 넣을 확인 기록, 실행 기록에 남길 메모).
+
+        실패하거나 건너뛰면 기록은 None이고, 조사는 두 보고만으로 이어진다.
+        """
+        targets = confirmation_targets(primary, review)
+        note: dict[str, Any] = {"status": "not_needed", "targets": targets}
+        timeout = min(self.settings.research_timeout, self.remaining() - CONFIRM_RESERVE_SECONDS)
+        if not self.options.confirmation:
+            note["status"] = "disabled"
+        elif not has_targets(targets):
+            pass
+        elif outcome == "not_found":
+            note["status"] = "skipped_not_found"
+        elif self.cancel.is_set():
+            note["status"] = "cancelled"
+        elif timeout < min(CONFIRM_MIN_SECONDS, self.settings.research_timeout):
+            note["status"] = "skipped_deadline"
+        else:
+            count = len(targets["fields"]) + int(targets["identity"])
+            self.progress(f"한쪽만 찾은 항목 {count}개 확인 조사 중")
+            hints = confirmation_hints(primary, review, targets)
+            confirmation_run_id = str(uuid.uuid4())
+            prompt = build_confirmation_prompt(
+                source, confirmation_run_id, run_id=self.run_id, result_path="./" + self.result_relpath("confirm"),
+                targets=targets, hints=hints, korean_place_as_korea=self.options.korean_place_as_korea,
+                excluded_domains=self.options.excluded_domains)
+            done = self._sessions([("confirm", prompt)], timeout, from_file=True)["confirm"]
+            note["status"] = done["failure"]
+            if not done["failure"]:
+                try:
+                    parsed = parse_confirmation_result(
+                        Path(done["result_file"]).read_bytes(), run_id=self.run_id,
+                        confirmation_run_id=confirmation_run_id, excluded=self.options.excluded_domains)
+                except (OSError, ResultError) as exc:
+                    note["status"] = f"invalid_result:{exc}"
+                else:
+                    note["status"] = "completed"
+                    self.warnings += [f"확인 조사 결과: {item}" for item in parsed["notes"]]
+                    return {"run_id": confirmation_run_id, "targets": targets, "hints": hints,
+                            "report": report("confirm", parsed["observations"], run_id=self.run_id,
+                                             session_id=self.sessions.get("confirm", "")),
+                            "reconcile": None}, note
+            self.warnings.append(f"확인 조사를 끝내지 못해 한쪽만 찾은 항목은 채택하지 않았습니다({note['status']}).")
+        return None, note
+
+    def _reconcile(self, source: dict, outcome: str, primary_report: dict, review_report: dict,
+                   role: str = "reconcile") -> tuple[dict | None, str]:
+        """두 보고의 대조. `role`이 reconcile-confirm이면 합성 보고와 확인 보고를 비교한다. 기록은 `<role>.json`."""
         try:
-            prompt = build_reconcile_prompt(source, primary_report, review_report, primary_outcome=primary["outcome"],
-                                            korean_place_as_korea=self.options.korean_place_as_korea)
+            prompt = build_reconcile_prompt(source, primary_report, review_report, primary_outcome=outcome,
+                                            korean_place_as_korea=self.options.korean_place_as_korea,
+                                            confirmation=role == "reconcile-confirm")
         except ValueError as exc:
-            _write(self.dir / "reconcile.json", {"status": str(exc)})
+            _write(self.dir / f"{role}.json", {"status": str(exc)})
             return None, str(exc)
         timeout = min(self.settings.reconcile_timeout, self.remaining())
         if timeout < RECONCILE_MIN_SECONDS:
-            _write(self.dir / "reconcile.json", {"status": "skipped_deadline"})
+            _write(self.dir / f"{role}.json", {"status": "skipped_deadline"})
             return None, "skipped_deadline"
-        outcome = self._sessions([("reconcile", prompt)], timeout, expect_result=False)["reconcile"]
         record: dict[str, Any] = {"timeout_seconds": timeout}
-        decisions = None
-        if outcome["failure"]:
-            status = f"failed:{outcome['failure']}"
-        else:
-            # 마지막 답은 세션 기록(2.x는 session inspect)에서 읽고, 못 읽으면 `aside exec` 표준출력(답만 나온다)에서 읽는다.
-            text = str((outcome["transcript"] or {}).get("final_text") or "") or outcome["stdout"]
-            try:
-                decisions = parse_reconcile(first_json_object(text))
-                status = "parsed"
-            except ValueError as exc:
-                status = f"invalid:{exc}"
-                record["final_text"] = text[:4000]
+        decisions, status, text = self._reconcile_once(role, prompt, timeout)
+        if status.startswith("invalid:"):
+            record["final_text"] = text[:4000]
+            timeout = min(self.settings.reconcile_timeout, self.remaining())
+            if timeout >= RECONCILE_MIN_SECONDS and not self.cancel.is_set():
+                # 형식만 틀린 답은 같은 지시로 한 번 더 받는다. 또 틀리면 처음 사유로 문자열 일치 정책에 넘긴다.
+                self.progress("대조 답의 형식이 맞지 않아 다시 대조 중")
+                record["first_failure"] = status
+                decisions, retry_status, text = self._reconcile_once(f"{role}-retry", prompt, timeout)
+                record["retry_status"] = retry_status
+                if decisions is not None:
+                    status = retry_status
+                elif text:
+                    record["retry_final_text"] = text[:4000]
         record.update(status=status, decisions=decisions)
-        _write(self.dir / "reconcile.json", record)
+        _write(self.dir / f"{role}.json", record)
         return decisions, status
+
+    def _reconcile_once(self, role: str, prompt: str, timeout: float) -> tuple[dict | None, str, str]:
+        """대조 세션 하나. (결정, 상태, 읽은 답). 상태는 parsed, invalid:<사유>, failed:<사유>."""
+        outcome = self._sessions([(role, prompt)], timeout, expect_result=False)[role]
+        if outcome["failure"]:
+            return None, f"failed:{outcome['failure']}", ""
+        # 마지막 답은 세션 기록(2.x는 session inspect)에서 읽고, 못 읽으면 `aside exec` 표준출력(답만 나온다)에서 읽는다.
+        text = str((outcome["transcript"] or {}).get("final_text") or "") or outcome["stdout"]
+        try:
+            return parse_reconcile(first_json_object(text)), "parsed", text
+        except ValueError as exc:
+            return None, f"invalid:{exc}", text
 
     def _save_captures(self, captures: dict[str, dict], summary: list[dict]) -> None:
         folder = self.dir / "captures"
@@ -413,6 +505,15 @@ class Run:
             if capture.get("status") == "fetched" and isinstance(body, bytes):
                 suffix = ".pdf" if body.startswith(b"%PDF") else ".html"
                 (folder / f"{capture['sha256']}{suffix}").write_bytes(body)
+
+
+def _capture_order(reports: list[dict], confirmation: dict | None) -> list[str]:
+    """다시 열 주소의 순서. 한 건에 여는 주소 수에 상한이 있어, 확인 대상 항목과 같은 논문·행사연도 근거를 먼저 연다."""
+    if not confirmation:
+        return evidence_urls(*reports)
+    names = set(confirmation["targets"]["fields"])
+    first = [{**item, "fields": {k: v for k, v in item["fields"].items() if k in names}} for item in reports]
+    return list(dict.fromkeys([*evidence_urls(*first), *evidence_urls(*reports)]))
 
 
 def _replace(settings: AsideSettings, **changes: Any) -> AsideSettings:

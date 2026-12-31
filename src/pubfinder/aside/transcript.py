@@ -270,6 +270,10 @@ def adopt_exec_errors(summary: dict[str, Any], stdout_text: str, stderr_text: st
     return summary
 
 
+# 앱은 켜져 있는데 데몬이 준비되지 않아 CLI를 부르지 않았을 때의 사유.
+DAEMON_UNRESPONSIVE = "aside_daemon_unresponsive"
+
+
 def failure_status(record: dict, summary: dict) -> str:
     """세션 실행이 조사 결과를 낼 수 없는 상태면 그 이름, 아니면 빈 문자열."""
     if summary.get("model_verification") == "mismatch":
@@ -281,6 +285,8 @@ def failure_status(record: dict, summary: dict) -> str:
     if summary.get("error_kind") == "session_connection":
         # Aside 앱(데몬)과 CLI의 판이 달라 세션이 브라우저에 붙지 못했다. 앱을 다시 켜야 풀린다.
         return "research_unavailable:session_connection"
+    if record.get("termination") == "launch_failed" and record.get("error_type") == DAEMON_UNRESPONSIVE:
+        return f"research_unavailable:{DAEMON_UNRESPONSIVE}"
     if record.get("termination") == "launch_failed" or summary.get("error_kind") in {"usage_limit", "auth"}:
         return "research_unavailable"
     if record.get("termination") in {"timeout", "cancelled", "deadline"}:

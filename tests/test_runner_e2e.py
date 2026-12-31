@@ -172,6 +172,28 @@ class RetryAndFallbackTests(unittest.TestCase):
             self.assertEqual(result["status"], "verified")
             self.assertTrue(any("문자열 일치" in note for note in result["warnings"]))
 
+    def test_malformed_reconcile_answer_is_asked_once_more(self):
+        scene = scenes.default_scene()
+        scene["exec"]["reconcile"].update(final_text="{}", final_text_next=h.agree_all())
+        with scenes.fake_aside(scene) as (settings, root, calls):
+            result = run(settings, root)
+            self.assertEqual((result["run"]["reconcile_status"], result["summary"]["policy"]),
+                             ("parsed", RECONCILE_POLICY))
+            self.assertEqual(len(exec_calls(calls)), 4)
+            saved = json.loads((Path(result["run"]["out_dir"]) / "reconcile.json").read_text(encoding="utf-8"))
+            self.assertEqual((saved["first_failure"], saved["retry_status"]),
+                             ("invalid:reconcile_schema_mismatch", "parsed"))
+            self.assertTrue(verify_result(result))
+
+    def test_reconcile_answer_malformed_twice_stops_there(self):
+        scene = scenes.default_scene()
+        scene["exec"]["reconcile"]["final_text"] = "{}"
+        with scenes.fake_aside(scene) as (settings, root, calls):
+            result = run(settings, root)
+            self.assertEqual(result["run"]["reconcile_status"], "invalid:reconcile_schema_mismatch")
+            self.assertEqual(result["summary"]["policy"], STRING_POLICY)
+            self.assertEqual(len(exec_calls(calls)), 4)
+
     def test_reconcile_answer_is_read_from_stdout_when_session_record_is_gone(self):
         scene = scenes.default_scene()
         scene["exec"]["reconcile"]["purge_session_folder"] = True

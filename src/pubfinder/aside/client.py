@@ -6,12 +6,15 @@
 - 세션 ID는 표준오류의 `created new session: <ID>` 줄에서 읽는다(2.x도 같다. `--json`을 쓰면 이 줄이 없어 쓰지 않는다).
 - 결과는 표준출력이 아니라 세션 폴더(`artifacts/…`)에서 읽는다. 세션 폴더에 없으면 계정 폴더 아래 같은 경로를 본다.
 - 세션을 띄우지 못해도 종료 코드가 0일 수 있다. 결과 파일이 없으면 세션 기록과 표준출력으로 사유를 가린다.
+- 앱은 켜져 있는데 데몬이 준비되지 않은 동안에는 CLI를 부르지 않는다(`daemon_stuck`). 이때 CLI는 앱이 꺼진 줄 알고 이미 열린
+  Aside를 또 열어 창이 쌓인다(2026-12-24~28 관측).
 - 세션 기록: 1.x는 세션 폴더의 `messages.jsonl`, 2.x는 `aside session inspect --json`과 계정 DB(`state.db`)의 턴 기록.
 """
 
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -44,6 +47,49 @@ _DAEMON_VERSION_SCRIPT = (
     "$d=@(Get-Process -Name aside-daemon -ErrorAction SilentlyContinue);"
     "if($d.Count -eq 1 -and $d[0].Path){(Get-Item -LiteralPath $d[0].Path).VersionInfo.ProductVersion}"
 )
+
+# 데몬이 듣는 포트. `/health`가 {"ready": true}면 준비된 것이다(2026-12-31 확인).
+DAEMON_PORT = 21420
+# 회복을 기다리다 실패하면 이 시간 동안은 근거 주소마다 다시 기다리지 않는다.
+STUCK_RETRY_SECONDS = 120.0
+# 비밀값으로 보이는 환경 변수 이름. Aside CLI·앱에 물려주지 않는다.
+_SECRET_ENV_NAME = re.compile(r"(?:^|_)(?:PW|PWD|PASS|PASSWD|PASSWORD|SECRET|TOKEN|API_KEYS?|KEY)$", re.IGNORECASE)
+
+
+class AsideDaemonStuck(OSError):
+    """데몬이 준비되지 않아 CLI를 부르지 않았다. 부르는 쪽은 실행 실패(OSError)와 같게 다룬다."""
+
+
+def child_environment() -> dict[str, str]:
+    """Aside 프로세스에 물려줄 환경 변수. 이름이 비밀값 꼴인 것은 뺀다(Aside 자신의 `ASIDE_…`는 둔다)."""
+    return {key: value for key, value in os.environ.items()
+            if key.upper().startswith("ASIDE_") or not _SECRET_ENV_NAME.search(key)}
+
+
+def _daemon_ready() -> bool:
+    connection = http.client.HTTPConnection("127.0.0.1", DAEMON_PORT, timeout=5)
+    try:
+        connection.request("GET", "/health")
+        return json.loads(connection.getresponse().read()).get("ready") is True
+    except (OSError, http.client.HTTPException, ValueError, AttributeError):
+        return False
+    finally:
+        connection.close()
+
+
+def _browser_open() -> bool:
+    """Aside 앱이 켜져 있으면 참. 켜져 있는 동안 프로필의 lockfile을 잡고 있어 다른 프로그램이 열지 못한다.
+
+    프로세스 이름(CLI도 aside.exe다)이나 데몬 유무(앱이 데몬을 다시 띄우는 사이에는 없다)로는 알 수 없다.
+    """
+    local = os.getenv("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+    try:
+        with (Path(local) / "Aside" / "User Data" / "lockfile").open("rb"):
+            return False  # 비정상 종료로 파일만 남았다
+    except PermissionError:
+        return True
+    except OSError:
+        return False
 
 
 def _ready_reply(stdout: str) -> bool:
@@ -84,6 +130,7 @@ class AsideClient:
         self.sleep = sleep
         self._launch_lock = threading.Lock()
         self._last_launch: float | None = None
+        self._stuck_until = 0.0
         self._model_lock = threading.Lock()
         # 주 모델을 쓸 수 없어 대체 모델로 바꿨으면 {"from", "to", "reason", "message"}.
         # 이 클라이언트가 띄우는 다음 세션은 처음부터 대체 모델로 돈다.
@@ -110,10 +157,39 @@ class AsideClient:
     # 짧은 명령 -------------------------------------------------------------------------------------------------
 
     def _run(self, args: list[str], timeout: float) -> Any:
+        # 판 읽기는 데몬에 닿지 않는다. 나머지는 데몬이 준비되지 않았으면 부르지 않는다.
+        if args != ["--version"] and self.daemon_stuck():
+            raise AsideDaemonStuck(transcript.DAEMON_UNRESPONSIVE)
         # 창 없는 exe에서 부를 때 콘솔 창이 깜빡이지 않게 한다(Windows가 아니면 0).
         return self._run_process(self.settings.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
                                  text=True, encoding="utf-8", errors="replace", timeout=max(1.0, timeout),
-                                 shell=False, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                                 env=child_environment(), shell=False, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+    def app_already_open(self) -> bool:
+        """이 PC의 Aside 앱이 이미 켜져 있으면 참. 이때 앱을 또 실행하면 새 창이 열린다."""
+        settings = self.settings
+        return (settings.daemon_guard and os.name == "nt" and settings.host == "local" and not settings.launcher
+                and Path(settings.executable).is_file() and _browser_open())
+
+    def daemon_stuck(self) -> bool:
+        """앱은 켜져 있는데 데몬이 준비되지 않았으면 참. 앱이 꺼져 있으면 막지 않는다."""
+        return self.app_already_open() and not _daemon_ready()
+
+    def wait_daemon(self, cancel: threading.Event | None = None) -> bool:
+        """데몬이 준비될 때까지 `autostart_wait`초까지 기다린다. CLI는 부르지 않는다. 준비되지 않으면 거짓."""
+        if not self.daemon_stuck():
+            return True
+        if self.clock() < self._stuck_until:
+            return False
+        deadline = self.clock() + float(self.settings.autostart_wait)
+        while self.clock() < deadline:
+            if cancel is not None and cancel.is_set():
+                return False
+            self.sleep(2.0)
+            if not self.daemon_stuck():
+                return True
+        self._stuck_until = self.clock() + STUCK_RETRY_SECONDS
+        return False
 
     def version(self) -> str:
         try:
@@ -154,29 +230,40 @@ class AsideClient:
             return False
         flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
         try:
-            self._popen([str(app)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            self._popen([str(app)], env=child_environment(), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                         close_fds=True, creationflags=flags)
         except OSError:
             return False
         return True
 
     def preflight(self) -> dict[str, Any]:
-        """CLI·계정 로그인·브라우저 연결을 확인한다. 설정에서 켠 경우에만 꺼진 Aside 앱을 한 번 시작한다."""
+        """CLI·계정 로그인·브라우저 연결을 확인한다. 설정에서 켠 경우에만 꺼진 Aside 앱을 한 번 시작한다.
+
+        이미 켜진 앱은 새로 시작하지 않고 연결만 기다린다. 데몬이 준비되지 않았으면 CLI를 부르지 않고 회복을 기다린다.
+        """
         settings = self.settings
         if not settings.launcher and not Path(settings.executable).is_file() and shutil.which(settings.executable) is None:
             return {"status": "unavailable", "reason": "aside_executable_missing"}
         version = self.version()
         if not version:
             return {"status": "unavailable", "reason": "aside_version_failed"}
-        app_started = False
+        app_started = waiting = False
+        self._stuck_until = 0.0
         deadline = self.clock() + settings.preflight_timeout
         while True:
             reason = ""
+            before = self.clock()
+            if not self.wait_daemon():
+                return {"status": "unavailable", "reason": transcript.DAEMON_UNRESPONSIVE, "version": version,
+                        "app_started": app_started}
+            deadline += self.clock() - before
             try:
                 account = self._run(["account", "status", "--account", settings.account],
                                     max(1.0, deadline - self.clock()))
             except subprocess.TimeoutExpired:
                 reason = "aside_preflight_timeout"
+            except AsideDaemonStuck:
+                reason = transcript.DAEMON_UNRESPONSIVE
             except OSError as exc:
                 return {"status": "unavailable", "reason": f"aside_launch_failed:{type(exc).__name__}"}
             else:
@@ -197,12 +284,17 @@ class AsideClient:
                         return {"status": "ready", "version": version, "daemon_version": daemon,
                                 "account": settings.account, "host": settings.host, "app_started": app_started}
                     reason = ready["error"] or "aside_browser_unavailable"
-            if app_started or settings.host != "local" or not settings.autostart or not self._start_app():
+            give_up = self.clock() >= deadline if waiting else settings.host != "local" or not settings.autostart
+            if not give_up and not waiting:
+                if not self.app_already_open():
+                    app_started = self._start_app()
+                    give_up = not app_started
+                waiting = True
+                deadline = self.clock() + settings.autostart_wait
+            if give_up:
                 if reason == "aside_not_running":
                     reason += ":Aside 브라우저를 켜고 다시 실행하세요"
                 return {"status": "unavailable", "reason": reason, "version": version, "app_started": app_started}
-            app_started = True
-            deadline = self.clock() + settings.autostart_wait
             self.sleep(5.0)
 
     # REPL -----------------------------------------------------------------------------------------------------
@@ -211,11 +303,15 @@ class AsideClient:
         """`aside repl` 한 번. {"stdout", "returncode", "error"}. 앱이 꺼진 것으로 보이면 사전 확인 뒤 한 번 더 한다."""
         timeout = float(timeout or self.settings.capture_timeout)
         retried = False
+        if recover and not self.wait_daemon():
+            return {"stdout": "", "returncode": None, "error": transcript.DAEMON_UNRESPONSIVE}
         for attempt in range(2):
             try:
                 result = self._run(["repl", *self.settings.target_args(), script], timeout)
             except subprocess.TimeoutExpired:
                 return {"stdout": "", "returncode": None, "error": "aside_repl_timeout"}
+            except AsideDaemonStuck:
+                return {"stdout": "", "returncode": None, "error": transcript.DAEMON_UNRESPONSIVE}
             except OSError:
                 return {"stdout": "", "returncode": None, "error": "aside_repl_launch_failed"}
             if attempt == 0 and result.returncode != 0:
@@ -312,6 +408,11 @@ class AsideClient:
         started = self.clock()
         deadline = started + max(1.0, float(timeout))
         record["launch_wait_seconds"] = round(self._wait_launch_turn(), 3)
+        if not self.wait_daemon(cancel):
+            cancelled = cancel is not None and cancel.is_set()
+            record.update(termination="cancelled" if cancelled else "launch_failed", ended_at=time.time(),
+                          error_type=transcript.DAEMON_UNRESPONSIVE)
+            return record
         stdout_path, stderr_path = run_dir / "stdout.txt", run_dir / "stderr.txt"
 
         def find_session() -> None:
@@ -325,6 +426,7 @@ class AsideClient:
         with stdout_path.open("wb") as stdout, stderr_path.open("wb") as stderr:
             try:
                 process = self._popen(argv, stdout=stdout, stderr=stderr, stdin=subprocess.DEVNULL, shell=False,
+                                      env=child_environment(),
                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             except OSError as exc:
                 record.update(termination="launch_failed", error_type=type(exc).__name__, ended_at=time.time())

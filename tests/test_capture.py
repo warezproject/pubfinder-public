@@ -1,5 +1,7 @@
 import base64
 import json
+import shutil
+import subprocess
 import unittest
 
 from pubfinder.aside import pages, transcript
@@ -37,6 +39,27 @@ class ScriptTests(unittest.TestCase):
         script = file_script(URL, "abc123")
         self.assertIn("credentials: 'omit'", script)
         self.assertNotIn("'include'", script)
+
+    @unittest.skipUnless(shutil.which("node"), "node가 없어 건너뜀")
+    def test_file_script_restarts_only_broken_connections(self):
+        def play(failures, status=200, elapsed=0):
+            stub = ("let calls = 0, now = 0; Date.now = () => now;\n"
+                    "const openTab = async () => ({}), closeTab = async () => {};\n"
+                    f"const sleep = async () => {{ now += {elapsed}; }};\n"
+                    f"globalThis.fetch = async (u) => {{ calls++; if (calls <= {failures}) throw new Error('fetch failed');\n"
+                    f"  return {{url: u, status: {status}, headers: new Map(), arrayBuffer: async () => new ArrayBuffer(4)}}; }};\n"
+                    "(async () => {\n" + file_script(URL, "abc123")
+                    + "})().catch(() => console.log('GAVE_UP')).finally(() => console.log('calls=' + calls));")
+            return subprocess.run(["node", "-"], input=stub, capture_output=True, text=True, encoding="utf-8",
+                                  timeout=30).stdout
+
+        out = play(2)
+        self.assertEqual(reply_for(out, "abc123")["http_status"], 200)
+        self.assertIn("calls=3", out)
+        self.assertIn("calls=1", play(0, status=403), "HTTP 응답은 다시 받지 않는다")
+        given_up = play(99, elapsed=20_000)
+        self.assertIn("GAVE_UP", given_up)
+        self.assertIn("calls=4", given_up)
 
     def test_reply_keeps_line_separator_inside_json(self):
         value = {"marker": "m1", "status": "ok", "title": "a b"}
@@ -122,6 +145,13 @@ class CaptureTests(unittest.TestCase):
             self.assertEqual((result["status"], result["kind"]), ("fetched", "file"))
             self.assertEqual(result["page_attempt"]["status"], "empty")
             self.assertIn("Program in a file", result["text"])
+
+    def test_download_that_leaves_a_blank_tab_is_fetched_as_file(self):
+        pdf = scenes.pdf_entry("Program in a file")
+        with scenes.fake_aside(self.scene({URL: {"text": "", "final_url": "about:blank"}}, {URL: pdf})) as (s, _, __):
+            result = capturer(s).capture(URL)
+            self.assertEqual((result["status"], result["kind"]), ("fetched", "file"))
+            self.assertEqual(result["page_attempt"]["status"], "unsafe")
 
     def test_file_challenge_is_blocked(self):
         url = URL + ".pdf"

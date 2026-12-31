@@ -43,6 +43,8 @@ class AsideSettings:
     # 조사 지시 본문을 실행 기록 폴더의 파일로 쓰고 세션에는 그 파일을 읽으라는 짧은 지시만 보낸다(2026-11-25 사용자 지시).
     # 세션이 이 PC의 파일을 읽어야 하므로 host가 "local"일 때만 쓴다. 끄면 지시문 전체를 명령줄로 보낸다.
     instructions_file: bool = True
+    # 앱은 켜져 있는데 데몬이 준비되지 않은 동안 CLI를 부르지 않는다(부르면 Aside 창이 또 열린다). Windows·host "local"만.
+    daemon_guard: bool = True
     autostart: bool = False
     app_path: str = ""
     autostart_wait: float = 45.0

@@ -1,10 +1,12 @@
 """채택 판정. 두 조사 보고, 다시 연 원문의 인용 확인 요약, 대조 결정을 묶은 `bundle` 하나만 보고 정한다.
 
-정책 두 가지
+정책 세 가지
 - `cpf-reconcile-v1`(대조 결정이 있을 때): 두 조사 모두 값이 있고 대조 결정이 agree면 1차 값을 채택한다.
   논문 단위 6개는 같은 논문 합의(대조 identity agree, 두 조사 모두 same_paper)가 더 필요하다.
   개최국·국내외 구분은 두 조사의 행사연도가 입력 연도와 같고, 역할 표지가 있는 직접 인용이 다시 연 원문에서
   확인돼야 한다. 나머지 항목의 인용 확인은 `quote_verified`로 기록만 한다.
+- `cpf-reconcile-confirm-v1`(같은 자리 확인 조사와 그 대조까지 있을 때): 위 판정을 그대로 두고, 한쪽만 값을 낸 항목과
+  같은 논문 합의만 없던 항목을 확인 보고로 다시 판정한다. 항목별 조건은 위와 같고 날짜는 연도까지 맞아야 한다.
 - `cpf-string-agreement-v1`(대조 답을 못 얻었을 때): 두 조사 모두 confirmed이고 정규화한 값이 같고 인용이 다시 연
   원문에서 확인돼야 한다. 같은 논문·행사연도(입력 연도와 같음)·개별 발표일·제목이 모두 확인되지 않으면 아무것도
   채택하지 않는다.
@@ -18,13 +20,15 @@ import re
 from typing import Any
 
 from .classification import UNDECIDED_COUNTRY_SCOPES, coded_countries, direct_claim, independent_problem
-from .fields import CLASSIFICATION_FIELDS, COUNTRY_CODE_KEY, FIELDS, PAPER_FIELDS
+from .confirmation import confirmation_hints, confirmation_targets, has_targets, one_sided_composite, value_of
+from .fields import CLASSIFICATION_FIELDS, COUNTRY_CODE_KEY, DATE_FIELDS, FIELDS, PAPER_FIELDS
 from .reconcile import parse_reconcile
 from .results import OUTCOMES, ResultError, check_claim
 from .textutil import fingerprint, normalized
 
 BUNDLE_SCHEMA = "cpf-bundle-v1"
 RECONCILE_POLICY = "cpf-reconcile-v1"
+CONFIRM_POLICY = "cpf-reconcile-confirm-v1"
 STRING_POLICY = "cpf-string-agreement-v1"
 
 
@@ -50,7 +54,8 @@ def report(role: str, observations: dict, *, run_id: str, session_id: str, revie
 
 def make_bundle(source: dict, *, outcome: str, review_run_id: str, primary: dict, review: dict,
                 captures: list[dict], reconcile: dict | None, korean_place_as_korea: bool,
-                excluded_domains: tuple[str, ...]) -> dict:
+                excluded_domains: tuple[str, ...], confirmation: dict | None = None) -> dict:
+    """판정 묶음. `confirmation`은 {"run_id", "targets", "hints", "report", "reconcile"}이고 확인 조사를 했을 때만 넣는다."""
     return {
         "schema": BUNDLE_SCHEMA,
         "input": source,
@@ -62,6 +67,7 @@ def make_bundle(source: dict, *, outcome: str, review_run_id: str, primary: dict
         "review": review,
         "captures": captures,
         "reconcile": reconcile,
+        **({"confirmation": confirmation} if confirmation is not None else {}),
     }
 
 
@@ -77,12 +83,18 @@ def check_bundle(bundle: dict) -> None:
         raise BundleError("bundle_roles_invalid")
     if not bundle.get("review_run_id") or review.get("review_run_id") != bundle["review_run_id"]:
         raise BundleError("bundle_review_run_mismatch")
-    sessions = [str(report.get("session_id") or "") for report in (primary, review)]
-    if not all(sessions) or sessions[0] == sessions[1]:
+    reports = [primary, review]
+    confirmation = bundle.get("confirmation")
+    if confirmation is not None:
+        if (confirmation.get("report") or {}).get("role") != "confirm" or not confirmation.get("run_id"):
+            raise BundleError("bundle_confirmation_invalid")
+        reports.append(confirmation["report"])
+    sessions = [str(report.get("session_id") or "") for report in reports]
+    if not all(sessions) or len(set(sessions)) != len(sessions):
         raise BundleError("bundle_sessions_not_independent")
     excluded = tuple((bundle.get("settings") or {}).get("excluded_domains") or ())
     try:
-        for report in (primary, review):
+        for report in reports:
             check_claim("identity", report.get("identity"), excluded)
             check_claim("event", report.get("event"), excluded)
             fields = report.get("fields")
@@ -94,8 +106,14 @@ def check_bundle(bundle: dict) -> None:
         raise BundleError(f"bundle_claim_invalid:{exc}") from exc
     if not isinstance(bundle.get("captures"), list):
         raise BundleError("bundle_captures_invalid")
-    reconcile = bundle.get("reconcile")
-    if reconcile is not None:
+    if confirmation is not None:
+        targets = confirmation_targets(primary, review)
+        if (not has_targets(targets) or confirmation.get("targets") != targets
+                or confirmation.get("hints") != confirmation_hints(primary, review, targets)):
+            raise BundleError("bundle_confirmation_targets_changed")
+    for reconcile in (bundle.get("reconcile"), (confirmation or {}).get("reconcile")):
+        if reconcile is None:
+            continue
         try:
             if parse_reconcile(reconcile) != reconcile:
                 raise BundleError("bundle_reconcile_not_normalized")
@@ -212,54 +230,131 @@ def _field_entry(bundle: dict, name: str, claims: list[dict], adopted: bool, rul
     return entry
 
 
+def _reconciled_rule(bundle: dict, name: str, reports: list[dict], claims: list[dict], decision: str,
+                     identity_ok: bool) -> str:
+    """대조 결정과 항목별 추가 조건으로 항목 하나의 규칙을 정한다. `reconcile_agree`면 채택."""
+    outcome, korean = bundle["outcome"], _korean_place(bundle)
+    values = [str(c.get("value") or "").strip() for c in claims]
+    if outcome == "not_found":
+        return "outcome_not_found"
+    if undecided := _undecided_country(name, claims, korean):
+        return undecided
+    if not all(values):
+        return "one_sided" if any(values) else "unconfirmed"
+    if decision != "agree":
+        return "reconcile_" + decision
+    if name in PAPER_FIELDS and not identity_ok:
+        return "identity_not_agreed"
+    if name in CLASSIFICATION_FIELDS:
+        year = str((bundle.get("input") or {}).get("year") or "")
+        problem = independent_problem(name, reports, year, korean_place_as_korea=korean)
+        if not problem and not all(_direct_captured_evidence(bundle, name, claim) for claim in claims):
+            problem = "capture_unverified"
+        if problem:
+            return problem
+    return "reconcile_agree"
+
+
+def _reconciled_entry(bundle: dict, name: str, claims: list[dict], decision: dict, rule: str, adopted: bool) -> dict:
+    evidence: dict = {}
+    if adopted:
+        first = next((c["evidence"][0] for c in claims if c.get("evidence")), {})
+        if name in CLASSIFICATION_FIELDS:
+            first = _direct_captured_evidence(bundle, name, claims[0])[0]
+        evidence = dict(first)
+    return {**_field_entry(bundle, name, claims, adopted, rule, evidence), "reconcile": dict(decision)}
+
+
+def _conflict(claims: list[dict]) -> list[dict]:
+    return [{"value": c.get("value", ""), "source": (c.get("evidence") or [{}])[0]} for c in claims]
+
+
 def _reconciled(bundle: dict) -> dict:
     primary, review = bundle["primary"], bundle["review"]
     decisions = bundle["reconcile"]
-    outcome = bundle["outcome"]
-    year = str((bundle.get("input") or {}).get("year") or "")
-    korean = _korean_place(bundle)
     identity_ok = decisions["identity"]["decision"] == "agree" and all(
         r["identity"].get("value") == "same_paper" for r in (primary, review))
     fields, conflicts = {}, {}
     for name in FIELDS:
         claims = [r["fields"].get(name, {}) for r in (primary, review)]
         decision = decisions["fields"].get(name, {"decision": "neither", "reason": ""})
-        values = [str(c.get("value") or "").strip() for c in claims]
-        if outcome == "not_found":
-            rule = "outcome_not_found"
-        elif not all(values):
-            rule = "one_sided" if any(values) else "unconfirmed"
-        elif decision["decision"] != "agree":
-            rule = "reconcile_" + decision["decision"]
-        elif name in PAPER_FIELDS and not identity_ok:
-            rule = "identity_not_agreed"
-        else:
-            rule = "reconcile_agree"
-        if outcome != "not_found":
-            rule = _undecided_country(name, claims, korean) or rule
-        if name in CLASSIFICATION_FIELDS and rule == "reconcile_agree":
-            rule = independent_problem(name, [primary, review], year, korean_place_as_korea=korean)
-            if not rule and not all(_direct_captured_evidence(bundle, name, claim) for claim in claims):
-                rule = "capture_unverified"
-            rule = rule or "reconcile_agree"
-        adopted = rule == "reconcile_agree"
-        evidence: dict = {}
-        if adopted:
-            first = next((c["evidence"][0] for c in claims if c.get("evidence")), {})
-            if name in CLASSIFICATION_FIELDS:
-                first = _direct_captured_evidence(bundle, name, claims[0])[0]
-            evidence = dict(first)
-        elif rule == "reconcile_disagree":
-            conflicts[name] = [{"value": c.get("value", ""), "source": (c.get("evidence") or [{}])[0]}
-                               for c in claims]
-        fields[name] = {**_field_entry(bundle, name, claims, adopted, rule, evidence),
-                        "reconcile": dict(decision)}
+        rule = _reconciled_rule(bundle, name, [primary, review], claims, decision["decision"], identity_ok)
+        if rule == "reconcile_disagree":
+            conflicts[name] = _conflict(claims)
+        fields[name] = _reconciled_entry(bundle, name, claims, decision, rule, rule == "reconcile_agree")
+    verdict = {"policy": RECONCILE_POLICY, "identity_agreed": identity_ok, "fields": fields, "conflicts": conflicts,
+               "reconcile_identity": dict(decisions["identity"])}
+    if (bundle.get("confirmation") or {}).get("reconcile") is not None:
+        _apply_confirmation(bundle, verdict)
     accepted = {name: entry["value"] for name, entry in fields.items() if entry["adopted"]}
-    core = bool(identity_ok and accepted.get("presentation_date")
+    core = bool(verdict["identity_agreed"] and accepted.get("presentation_date")
                 and (accepted.get("title_ko") or accepted.get("title_en")))
-    return {"policy": RECONCILE_POLICY, "identity_agreed": identity_ok, "core_verified": core,
-            "accepted": accepted, "fields": fields, "conflicts": conflicts,
-            "reconcile_identity": dict(decisions["identity"])}
+    return {**verdict, "core_verified": core, "accepted": accepted}
+
+
+def _source_for(bundle: dict, name: str, composite: dict) -> dict:
+    """항목을 다시 판정할 때의 합성 보고. 값을 낸 보고의 행사연도가 원문에서 확인됐고 합성 쪽은 아니면 그것을 쓴다."""
+    year = str((bundle.get("input") or {}).get("year") or "")
+    source = bundle["primary"] if value_of(bundle["primary"], name) else bundle["review"]
+
+    def sound(claim: dict) -> bool:
+        return (_confirmed(claim, "event_year") and (not year or claim["value"] == year)
+                and _capture_verified(bundle, [claim]))
+
+    if sound(source["event"]) and not sound(composite["event"]):
+        return {**composite, "event": source["event"]}
+    return composite
+
+
+def _year_mismatch(bundle: dict, name: str, value: str, reports: list[dict]) -> bool:
+    """확인 조사로 채택하는 날짜는 입력 연도(없으면 두 보고가 합의한 행사연도)와 연도가 같아야 한다."""
+    if name not in DATE_FIELDS:
+        return False
+    year = str((bundle.get("input") or {}).get("year") or "")
+    if not year:
+        years = {r["event"].get("value") for r in reports if _confirmed(r["event"], "event_year")}
+        both = all(_confirmed(r["event"], "event_year") for r in reports)
+        year = str(next(iter(years))) if both and len(years) == 1 else ""
+    return not year or value[:4] != year
+
+
+def _apply_confirmation(bundle: dict, verdict: dict) -> None:
+    """확인 조사로 한쪽만 값을 낸 항목과, 같은 논문 합의만 없던 항목을 다시 판정한다. 나머지 항목은 건드리지 않는다."""
+    primary, review, confirmation = bundle["primary"], bundle["review"], bundle["confirmation"]
+    targets, checked, decisions = confirmation["targets"], confirmation["report"], confirmation["reconcile"]
+    fields, conflicts = verdict["fields"], verdict["conflicts"]
+    composite = one_sided_composite(primary, review, targets, year=str((bundle.get("input") or {}).get("year") or ""))
+    by_confirmation = bool(
+        not verdict["identity_agreed"] and targets["identity"] and decisions["identity"]["decision"] == "agree"
+        and all(r["identity"].get("value") == "same_paper" for r in (composite, checked)))
+    identity_ok = verdict["identity_agreed"] or by_confirmation
+    adopted_names = []
+    for name in FIELDS:
+        before = fields[name]["rule"]
+        if before == "one_sided" and name in targets["fields"]:
+            reports = [_source_for(bundle, name, composite), checked]
+            claims = [composite["fields"][name], checked["fields"].get(name, {})]
+            decision = decisions["fields"].get(name, {"decision": "neither", "reason": ""})
+            rule = _reconciled_rule(bundle, name, reports, claims, decision["decision"], identity_ok)
+            if rule == "reconcile_disagree":
+                conflicts[name] = _conflict(claims)
+            rule = {"reconcile_agree": "agree", "one_sided": "unconfirmed"}.get(rule, rule)
+        elif before == "identity_not_agreed" and by_confirmation:
+            reports = [composite, checked]
+            claims = [r["fields"].get(name, {}) for r in (primary, review)]
+            decision, rule = fields[name]["reconcile"], "identity"
+        else:
+            continue
+        if rule in {"agree", "identity"} and _year_mismatch(bundle, name, claims[0]["value"], reports):
+            rule = "year_mismatch"
+        adopted = rule in {"agree", "identity"}
+        fields[name] = _reconciled_entry(bundle, name, claims, decision, "confirmation_" + rule, adopted)
+        if adopted:
+            adopted_names.append(name)
+    verdict.update(
+        policy=CONFIRM_POLICY, identity_agreed=identity_ok,
+        confirmation={"identity": by_confirmation, "adopted": adopted_names,
+                      "reconcile_identity": dict(decisions["identity"])})
 
 
 def _string_agreement(bundle: dict) -> dict:

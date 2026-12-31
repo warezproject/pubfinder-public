@@ -65,6 +65,7 @@ def _search(args: argparse.Namespace) -> int:
             "excluded_domains", RunOptions().excluded_domains),
         run_deadline=float(args.run_deadline or research.get("run_deadline") or RunOptions().run_deadline),
         keep_captures=bool(args.keep_captures or research.get("keep_captures", False)),
+        confirmation=(not args.no_confirmation) and research.get("confirmation", True),
     )
     try:
         result = run_query(query, settings, options)
@@ -119,6 +120,8 @@ def build_parser() -> argparse.ArgumentParser:
     search.add_argument("--json", action="store_true", help="결과 JSON 전체를 표준출력으로")
     search.add_argument("--no-korean-place-rule", action="store_true",
                         help="국가명 없는 한글 장소를 한국 개최로 보는 규칙을 끈다")
+    search.add_argument("--no-confirmation", action="store_true",
+                        help="한쪽 조사만 찾은 항목을 세 번째 세션으로 확인하지 않는다(사용료와 시간이 준다)")
     search.add_argument("--excluded-domain", action="append", help="근거로 받지 않을 도메인(기본 arxiv.org)")
     search.add_argument("--run-deadline", type=float, help="한 건 전체 상한(초, 기본 3600)")
     search.add_argument("--keep-captures", action="store_true", help="다시 연 원문 본문을 실행 폴더에 남긴다")

@@ -28,6 +28,9 @@ MAX_CAPTURE_BYTES = 30 * 1024 * 1024
 CHALLENGE_WAIT_SECONDS = 45
 LOAD_WAIT_SECONDS = 10
 MAX_CAPTURE_URLS = 20
+# 파일을 받다가 연결이 끊기면(`fetch failed`) 이 시간 안에서만 다시 시작한다. 같은 주소가 30초쯤 뒤 정상으로 돌아온
+# 기록이 있다(2026-12-31). 401·403·429 같은 HTTP 응답은 예외가 아니라 다시 받지 않는다.
+FETCH_RETRY_SECONDS = 45
 
 
 def _inline_js() -> str:
@@ -148,8 +151,17 @@ def file_script(url: str, marker: str) -> str:
         + _inline_js()
         + "const cpfTab = await openTab('about:blank');\n"
         "try {\n"
-        "  const cpfResponse = await fetch(cpfUrl, {credentials: 'omit', redirect: 'follow'});\n"
-        "  const cpfBytes = Buffer.from(await cpfResponse.arrayBuffer());\n"
+        "  const cpfStarted = Date.now();\n"
+        "  let cpfResponse, cpfBytes;\n"
+        "  while (!cpfBytes) {\n"
+        "    try {\n"
+        "      cpfResponse = await fetch(cpfUrl, {credentials: 'omit', redirect: 'follow'});\n"
+        "      cpfBytes = Buffer.from(await cpfResponse.arrayBuffer());\n"
+        "    } catch (cpfError) {\n"
+        f"      if (Date.now() - cpfStarted > {FETCH_RETRY_SECONDS * 1000}) throw cpfError;\n"
+        "      await sleep(3000);\n"
+        "    }\n"
+        "  }\n"
         "  console.log(JSON.stringify({marker: cpfMarker, status: 'ok', final_url: cpfResponse.url || cpfUrl,\n"
         "    http_status: cpfResponse.status, content_type: cpfResponse.headers.get('content-type') || '',\n"
         "    ...cpfInline('file_b64', cpfBytes)}));\n"
@@ -292,12 +304,13 @@ class Capturer:
 
     def capture(self, url: str) -> dict[str, Any]:
         """주소 모양으로 파일이면 파일로, 아니면 화면으로 받는다. 화면이 비었거나(확장자 없는 PDF) REPL이 표지 없이
-        끝나면(탭이 내려받기로 바뀜) 같은 주소를 파일로 한 번 더 받는다."""
+        끝나거나 탭이 `about:blank`에 머물면(탭이 내려받기로 바뀜) 같은 주소를 파일로 한 번 더 받는다."""
         if looks_like_file(url):
             return self.file(url)
         result = self.page(url)
-        if result.get("status") == "empty" or (result.get("status") == "access_failed"
-                                               and result.get("error_type") == "aside_repl_failed"):
+        status = result.get("status")
+        if (status == "empty" or (status == "access_failed" and result.get("error_type") == "aside_repl_failed")
+                or (status == "unsafe" and result.get("final_url") == "about:blank")):
             retried = self.file(url)
             retried["page_attempt"] = {key: result.get(key) for key in ("status", "error_type")}
             return retried

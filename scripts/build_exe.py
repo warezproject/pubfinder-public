@@ -60,6 +60,7 @@ GUIDE = """pubfinder 처음 쓰는 법
 처럼 부른다(search, verify도 된다. 자세한 것은 아래 주소의 README).
 새 판을 다른 폴더에 풀면 설정을 다시 정하거나 예전 폴더의 pubfinder.local.toml을 옮겨 온다.
 조사에는 Aside에 연결한 모델의 사용료가 든다(한 건 평균 약 0.35달러).
+한쪽 조사만 찾은 항목이 있으면 한 번 더 확인하고, 이때 0.1달러쯤 더 든다. 설정 탭에서 끌 수 있다.
 exe에 함께 든 제3자 소프트웨어는 제3자 고지.txt와 licenses 폴더에 적었다.
 자세한 설명: https://github.com/warezproject/pubfinder-public
 """

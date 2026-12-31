@@ -25,7 +25,7 @@ EFFORTS = ("low", "medium", "high")
 COLORS = {"bad": "#b3261e", "warn": "#8a5a00", "ok": "#1e6b34", "muted": "#5f6368", "link": "#0b57d0"}
 STATUS_COLORS = {"verified": "ok", "partial": "warn", "not_verified": "warn", "not_found": "bad", "blocked": "bad",
                  "failed": "bad", "cancelled": "muted"}
-ADOPTION_NOTE = "채택은 두 조사가 서로 모르게 같은 값을 냈다는 뜻입니다. 같은 논문인지는 근거를 열어 확인하세요."
+ADOPTION_NOTE = "채택은 따로 한 두 조사의 값이 같다는 뜻입니다. 같은 논문인지는 근거를 열어 확인하세요."
 
 
 # 공통 부품 ---------------------------------------------------------------------------------------------------------
@@ -268,14 +268,15 @@ class ResultView(ttk.Frame):
         adopted = field.get("status") == "adopted"
         evidence = field.get("evidence") or {}
         parts: list[tuple[str, str]] = [(f"{FIELD_LABELS.get(name, name)} — ", ""),
-                                        ("채택" if adopted else "미채택", "ok" if adopted else "muted"), ("\n", "")]
+                                        (("채택(확인 조사)" if field.get("adopted_by") == "confirmation" else "채택")
+                                         if adopted else "미채택", "ok" if adopted else "muted"), ("\n", "")]
         if adopted:
             code = f" [{field['country_code']}]" if field.get("country_code") else ""
             parts.append((f"값: {field.get('value', '')}{code}\n", ""))
         elif field.get("reason_text"):
             parts.append((f"사유: {field['reason_text']}\n", ""))
         candidates = field.get("candidates") or {}
-        for label, key in (("1차 조사", "primary"), ("2차 조사", "review")):
+        for label, key in (("1차 조사", "primary"), ("2차 조사", "review"), ("확인 조사", "confirm")):
             value = (candidates.get(key) or {}).get("value")
             if value:
                 parts.append((f"{label}: {value}\n", "muted"))
@@ -326,7 +327,7 @@ class SearchTab(ttk.Frame):
         self.start_button = ttk.Button(actions, text="조사 시작", style="Accent.TButton", command=self.start)
         self.start_button.pack(side="left")
         ttk.Button(actions, text="입력 지우기", command=self.reset).pack(side="left", padx=6)
-        wrap_label(form, "한 건에 보통 1~4분, Aside에 연결한 모델 사용료가 듭니다(평균 약 0.35달러).",
+        wrap_label(form, "한 건에 보통 1~4분, Aside에 연결한 모델 사용료가 듭니다(평균 약 0.35달러, 한 번 더 확인하면 0.1달러쯤 추가).",
                    "Muted.TLabel").pack(fill="x")
         self.message = wrap_label(form, style="Bad.TLabel")
         self.message.pack(fill="x", pady=(6, 0))
@@ -684,6 +685,7 @@ class SettingsTab(ttk.Frame):
         self.timeout = tk.StringVar()
         self.executable = tk.StringVar()
         self.korean = tk.BooleanVar(value=True)
+        self.confirmation = tk.BooleanVar(value=True)
         self.columnconfigure(0, weight=1, uniform="half")
         self.columnconfigure(1, weight=1, uniform="half")
         self.rowconfigure(0, weight=1)
@@ -719,6 +721,8 @@ class SettingsTab(ttk.Frame):
         self.exe_hint = wrap_label(form, style="Muted.TLabel")
         self.exe_hint.pack(fill="x")
         ttk.Checkbutton(form, text="국가명 없는 한글 장소를 한국 개최로 본다", variable=self.korean).pack(anchor="w", pady=(10, 0))
+        ttk.Checkbutton(form, text="한쪽 조사만 찾은 항목을 한 번 더 확인한다(시간과 사용료가 더 듭니다)",
+                        variable=self.confirmation).pack(anchor="w")
         actions = ttk.Frame(form)
         actions.pack(fill="x", pady=(12, 0))
         ttk.Button(actions, text="저장", style="Accent.TButton", command=self.save).pack(side="left")
@@ -744,7 +748,8 @@ class SettingsTab(ttk.Frame):
         self.folder_label = wrap_label(self.folder, style="Muted.TLabel")
         self.folder_label.pack(side="left", fill="x", expand=True)
         ttk.Button(self.folder, text="데이터 폴더 열기", command=self.open_data_dir).pack(side="right")
-        for variable in (self.model, self.fallback, self.effort, self.timeout, self.executable, self.korean):
+        for variable in (self.model, self.fallback, self.effort, self.timeout, self.executable, self.korean,
+                         self.confirmation):
             variable.trace_add("write", self._changed)
 
     def _field(self, parent: tk.Misc, text: str, hint: str, widget: tk.Widget) -> None:
@@ -781,6 +786,7 @@ class SettingsTab(ttk.Frame):
             self.timeout.set(str(int(float(settings["research_timeout"]))))
             self.executable.set(settings["executable"])
             self.korean.set(bool(settings["korean_place_as_korea"]))
+            self.confirmation.set(bool(settings["confirmation"]))
         finally:
             self._loading = False
         self.exe_hint.configure(text=f"비우면 기본 경로: {settings['default_executable']}")
@@ -799,7 +805,8 @@ class SettingsTab(ttk.Frame):
             raise ValueError("조사 제한 시간은 초 단위 숫자로 적으세요") from exc
         return {"model": self.model.get(), "fallback_model": self.fallback.get(), "effort": self.effort.get(),
                 "executable": self.executable.get(), "research_timeout": timeout,
-                "korean_place_as_korea": bool(self.korean.get())}
+                "korean_place_as_korea": bool(self.korean.get()),
+                "confirmation": bool(self.confirmation.get())}
 
     def save(self) -> bool:
         try:

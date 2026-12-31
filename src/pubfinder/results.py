@@ -14,7 +14,7 @@ from typing import Any, Iterable
 from urllib.parse import urlsplit
 
 from .fields import COUNTRY_CODE_KEY, DATE_FIELDS, FIELDS
-from .prompts import PRIMARY_SCHEMA, REVIEW_SCHEMA
+from .prompts import CONFIRM_SCHEMA, PRIMARY_SCHEMA, REVIEW_SCHEMA
 from .sources import DEFAULT_EXCLUDED_DOMAINS, source_allowed
 
 OUTCOMES = {"found", "not_found", "needs_review", "blocked"}
@@ -107,6 +107,12 @@ def _observations(value: dict, excluded: Iterable[str], notes: list[str]) -> dic
         # 코드 형식이 틀려도 보고 전체를 버리지 않게 문자열로만 다듬는다. 형식 판정은 채택 단계가 한다.
         code = country[COUNTRY_CODE_KEY]
         country[COUNTRY_CODE_KEY] = "" if code is None else str(code).strip().upper()[:8]
+    for claim in (value.get("identity"), value.get("event"), *fields.values()):
+        # 비어도 받는 메모 칸(observation·locator)은 통째로 빠져도 빈 값으로 본다. 주소·인용·범위는 그대로 엄격하다.
+        for evidence in (claim.get("evidence") if isinstance(claim, dict) else None) or []:
+            if isinstance(evidence, dict):
+                for key in OPTIONAL_EVIDENCE_TEXT:
+                    evidence.setdefault(key, "")
     checked = {name: check_claim(name, fields[name], excluded) for name in FIELDS if name in fields}
     return {
         "identity": check_claim("identity", value.get("identity"), excluded),
@@ -172,11 +178,21 @@ def parse_primary_result(raw: bytes, *, run_id: str, input_fingerprint: str,
 
 def parse_review_result(raw: bytes, *, run_id: str, review_run_id: str,
                         excluded: Iterable[str] = DEFAULT_EXCLUDED_DOMAINS) -> dict[str, Any]:
+    return _parse_report(raw, {"schema_version": REVIEW_SCHEMA, "run_id": run_id, "review_run_id": review_run_id},
+                         excluded)
+
+
+def parse_confirmation_result(raw: bytes, *, run_id: str, confirmation_run_id: str,
+                              excluded: Iterable[str] = DEFAULT_EXCLUDED_DOMAINS) -> dict[str, Any]:
+    return _parse_report(raw, {"schema_version": CONFIRM_SCHEMA, "run_id": run_id,
+                               "confirmation_run_id": confirmation_run_id}, excluded)
+
+
+def _parse_report(raw: bytes, expected: dict[str, str], excluded: Iterable[str]) -> dict[str, Any]:
     value = _load(raw)
-    _expect(value, {"schema_version": REVIEW_SCHEMA, "run_id": run_id, "review_run_id": review_run_id})
+    _expect(value, expected)
     notes: list[str] = []
-    unknown = sorted(set(value) - {"schema_version", "run_id", "review_run_id", "limitations",
-                                   "identity", "event", "fields"})
+    unknown = sorted(set(value) - {*expected, "limitations", "identity", "event", "fields"})
     if unknown:
         notes.append("ignored_keys:" + ",".join(unknown)[:300])
     return {"observations": _observations(value, excluded, notes), "notes": notes}

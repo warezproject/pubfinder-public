@@ -12,7 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from pubfinder.aside.settings import AsideSettings
-from pubfinder.prompts import PRIMARY_SCHEMA, REVIEW_SCHEMA
+from pubfinder.prompts import CONFIRM_SCHEMA, PRIMARY_SCHEMA, REVIEW_SCHEMA
 from tests import helpers as h
 
 FAKE = Path(__file__).with_name("fake_aside.py")
@@ -60,6 +60,11 @@ def primary_result(obs: dict, outcome: str = "found") -> dict:
 def review_result(obs: dict) -> dict:
     return {"schema_version": REVIEW_SCHEMA, "run_id": "{run_id}", "review_run_id": "{review_run_id}",
             "limitations": [], "identity": obs["identity"], "event": obs["event"], "fields": obs["fields"]}
+
+
+def confirm_result(obs: dict) -> dict:
+    return {**review_result(obs), "schema_version": CONFIRM_SCHEMA, "review_run_id": None,
+            "confirmation_run_id": "{confirmation_run_id}"}
 
 
 def default_scene(model: str = "fake-provider/fake-model") -> dict:

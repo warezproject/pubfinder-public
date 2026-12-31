@@ -29,6 +29,9 @@ HINTS = [
     ("aside_account_not_signed_in", "Aside CLI가 로그인되지 않았습니다. PowerShell에서 aside login을 실행하고 "
                                     "Aside 앱의 Settings > Account > Devices에서 승인하세요."),
     ("aside_browser_unavailable", "Aside 브라우저와 연결되지 않았습니다. Aside 앱을 껐다 켜고 다시 하세요."),
+    ("aside_daemon_unresponsive", "Aside 앱은 켜져 있는데 응답하지 않습니다. 잠시 뒤 다시 하고, 그래도 같으면 Aside 앱을 완전히 끄고"
+                                  "(트레이 아이콘 포함) 다시 켜세요. Aside가 정상인데도 계속 나오면 설정 파일 [aside]에 "
+                                  "daemon_guard = false를 적으세요."),
     ("aside_daemon_version_mismatch", "Aside CLI와 Aside 앱(데몬)의 판이 다릅니다. Aside 앱을 완전히 끄고(트레이 아이콘 포함) "
                                       "다시 켠 뒤 다시 하세요. 그래도 같으면 PowerShell에서 aside update를 실행하세요."),
     ("session_connection", "Aside 조사 세션이 브라우저에 연결되지 못했습니다. Aside 앱을 완전히 끄고 다시 켠 뒤 다시 하세요."),

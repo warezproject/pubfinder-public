@@ -31,7 +31,7 @@ OPTIONAL_ASIDE = {"executable"}
 # 주 모델은 Aside에 Claude 계정으로 연결한 모델, 대체 모델은 Anthropic API 모델이다. 명령줄에는 기본값이 없다.
 DEFAULT_MODEL = "claude-code/claude-sonnet-5-5"
 DEFAULT_FALLBACK_MODEL = "anthropic/claude-sonnet-5-5"
-EDITABLE_RESEARCH = {"korean_place_as_korea": bool}
+EDITABLE_RESEARCH = {"korean_place_as_korea": bool, "confirmation": bool}
 
 
 def _writable(folder: Path) -> bool:
@@ -97,6 +97,7 @@ class Store:
             excluded_domains=tuple(research.get("excluded_domains", defaults.excluded_domains)),
             run_deadline=float(research.get("run_deadline", defaults.run_deadline)),
             keep_captures=bool(research.get("keep_captures", defaults.keep_captures)),
+            confirmation=bool(research.get("confirmation", defaults.confirmation)),
         )
 
     def settings_view(self) -> dict:
@@ -110,6 +111,7 @@ class Store:
             "default_executable": str(AsideSettings(model="", effort="").executable),
             "research_timeout": float(aside.get("research_timeout", settings.research_timeout)),
             "korean_place_as_korea": bool(research.get("korean_place_as_korea", True)),
+            "confirmation": bool(research.get("confirmation", True)),
             "configured": bool(settings.model and settings.effort),
         }
 

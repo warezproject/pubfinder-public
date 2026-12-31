@@ -1,4 +1,4 @@
-"""조사 지시문 두 벌(1차·2차)과 공통 지시. 대조 지시문은 `reconcile` 모듈에 있다.
+"""조사 지시문 세 벌(1차·2차·같은 자리 확인)과 공통 지시. 대조 지시문은 `reconcile` 모듈에 있다.
 
 Aside 도구 이름(`aside.pdf.extractText`, `aside.pdf.renderPages`, `fs.mkdir`, `fs.writeFile`)과 근거 도구 값
 `aside_native_browser`는 Aside 조사 세션이 쓰는 이름이라 그대로 둔다.
@@ -13,6 +13,7 @@ from .fields import EVIDENCE_TOOL, FIELDS
 
 PRIMARY_SCHEMA = "cpf-conference-primary-v1"
 REVIEW_SCHEMA = "cpf-conference-review-v1"
+CONFIRM_SCHEMA = "cpf-conference-confirmation-v1"
 DONE_MARKER = "RESEARCH_DONE"
 # 지시 본문을 파일로 넘길 때 실행 기록 폴더(`exec-<역할>/`)에 쓰는 파일 이름과, 세션이 그 파일을 못 읽었을 때의 끝 표시.
 INSTRUCTIONS_FILE = "instructions.txt"
@@ -197,6 +198,43 @@ def build_review_prompt(source: dict, review_run_id: str, *, run_id: str, result
 [조사] 공식 학회 root → Program/Schedule/Accepted Papers/Proceedings → 개별 논문 항목 순서로 직접 찾아
 같은 논문인지, 행사연도, 개별 발표일과 나머지 필드를 각각 확인한다. 제목 검색 실패만으로 멈추지 않고
 공식 사이트 내부 탐색을 이어 간다.
+
+{_PDF_RULES}
+{_report_rules(korean_place_as_korea)}
+{_result_block(result_path, run_id, body)}"""
+
+
+def build_confirmation_prompt(source: dict, confirmation_run_id: str, *, run_id: str, result_path: str,
+                              targets: dict, hints: list[dict], korean_place_as_korea: bool = True,
+                              excluded_domains: Iterable[str] = ()) -> str:
+    """한쪽 조사만 찾은 항목을 같은 자리에서 다시 읽는 지시. 앞 조사의 값·인용·사유는 전달하지 않는다."""
+    view = {"confirmation_run_id": confirmation_run_id, **_view(source)}
+    body = (
+        f'{{"schema_version":"{CONFIRM_SCHEMA}","run_id":"{run_id}",'
+        f'"confirmation_run_id":"{confirmation_run_id}","limitations":["실제 제한"],'
+        '"identity":{...},"event":{...},"fields":{...}}'
+    )
+    return f"""학술대회 발표 정보 같은 자리 확인 조사(run_id={run_id}). 이 ASIDE native browser만 사용한다.
+
+[입력: 사용자가 준 검색 단서. 오타가 있을 수 있다]
+{json.dumps(view, ensure_ascii=False, indent=1)}
+
+{_forbidden(excluded_domains)}
+[조사] 다른 조사자가 아래 위치에서 일부 항목의 근거를 찾았다. 값은 알려주지 않는다.
+위치가 이 논문·이 행사 연도·이 발표인지 직접 판단한다.
+- 주어진 위치를 출발점으로 열되, 다른 논문·다른 연도·동명 다른 발표자면 unknown으로 둔다.
+- 위치 힌트의 locator 문구는 참고용 위치 표시일 뿐 사실 근거가 아니다. 반드시 원문에서 직접 확인한다.
+- 위치가 열리지 않거나 부족하면 공식 사이트를 직접 찾아 확인해도 된다.
+- identity(같은 논문)와 event(행사연도)는 확인 대상이 무엇이든 늘 원문을 열어 판단하고 근거를 남긴다. 행사 항목만 확인할 때도
+  둘을 비워 두지 않는다. 행사연도 근거가 없으면 개최국·국내·국제 구분 확인은 쓸 수 없다.
+- 확인 대상이 아닌 나머지 fields 항목은 unknown으로 둬도 된다.
+
+[확인 대상]
+늘 판단: identity, event
+확인할 fields 항목: {', '.join(targets['fields']) or '없음'}
+
+[위치 힌트]
+{json.dumps(hints, ensure_ascii=False, indent=1)}
 
 {_PDF_RULES}
 {_report_rules(korean_place_as_korea)}

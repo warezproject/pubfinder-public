@@ -56,10 +56,11 @@ class FlowTests(unittest.TestCase):
         with running(scenes.default_scene()) as (controller, store, _, __):
             self.assertFalse(controller.state()["settings"]["configured"])
             saved = controller.save_settings({"model": "p/m", "effort": "low", "executable": "C:\\Tools\\Aside\\aside.exe",
-                                              "research_timeout": 900, "korean_place_as_korea": False})
+                                              "research_timeout": 900, "korean_place_as_korea": False, "confirmation": False})
             self.assertEqual(saved["executable"], "C:\\Tools\\Aside\\aside.exe")
             self.assertTrue(saved["configured"])
             self.assertFalse(store.options().korean_place_as_korea)
+            self.assertFalse(store.options().confirmation)
             # 시험은 가짜 Aside용 제한 시간을 덮어쓰므로 저장된 파일 값을 본다.
             self.assertEqual(store.load_config()[0]["research_timeout"], 900.0)
             with self.assertRaises(ValueError):

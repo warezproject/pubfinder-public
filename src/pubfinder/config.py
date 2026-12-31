@@ -14,6 +14,7 @@ research_timeout = 1200
 reconcile_timeout = 180
 capture_timeout = 150
 instructions_file = true   # 조사 지시 본문을 파일로 쓰고 세션에는 짧은 지시만 보낸다(host가 local일 때)
+daemon_guard = true        # Aside 앱이 응답하지 않는 동안 CLI를 부르지 않는다(부르면 창이 또 열린다)
 autostart = false
 app_path = ""
 
@@ -23,6 +24,7 @@ excluded_domains = ["arxiv.org"]
 run_deadline = 3600
 out_dir = "pubfinder-runs"
 keep_captures = false
+confirmation = true        # 한쪽 조사만 찾은 항목을 세 번째 세션으로 확인한다. 끄면 사용료와 시간이 준다
 ```
 """
 
@@ -37,9 +39,9 @@ from .aside.settings import SettingsError
 ASIDE_KEYS = {"model": str, "effort": str, "fallback_model": str, "executable": str, "account": str, "host": str, "profile": str,
               "speed": str, "home": str, "preflight_timeout": float, "research_timeout": float,
               "reconcile_timeout": float, "capture_timeout": float, "stop_timeout": float,
-              "launch_interval": float, "instructions_file": bool, "autostart": bool, "app_path": str, "autostart_wait": float}
+              "launch_interval": float, "instructions_file": bool, "daemon_guard": bool, "autostart": bool, "app_path": str, "autostart_wait": float}
 RESEARCH_KEYS = {"korean_place_as_korea": bool, "excluded_domains": list, "run_deadline": float, "out_dir": str,
-                 "keep_captures": bool}
+                 "keep_captures": bool, "confirmation": bool}
 
 
 def _typed(section: str, values: dict, schema: dict[str, type]) -> dict[str, Any]:

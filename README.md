@@ -5,12 +5,15 @@ Windows에서 exe를 더블클릭해 창으로 쓰거나 명령줄로 쓴다.
 발표일, 세션, 행사 기간, 장소, 개최국 같은 항목마다 값과 근거 주소, 원문 인용을 함께 낸다.
 
 조사는 사용자가 설치한 [Aside](https://aside.com) 브라우저 에이전트로 한다. 같은 논문을 Aside 세션 두 개가 서로 모르게 따로 조사하고,
-두 결과가 맞는 항목만 채택한다. 학술지 논문은 다루지 않는다.
+두 결과가 맞는 항목만 채택한다. 한쪽만 값을 낸 항목은 세 번째 세션이 같은 자리를 다시 읽어 확인한다(0.3.2부터).
+학술지 논문은 다루지 않는다.
 
 조사 한 건에 보통 1~4분(길면 8분), 모델 사용료 0.2~0.8달러(평균 약 0.35달러)가 든다. 사용료는 Aside에 연결한 모델 계정에서 나간다.
+한쪽만 찾은 항목이 있어 확인 조사까지 돌면 0.1달러 안팎과 1분 안팎이 더 든다(2026-12-31 실제 조사로 잰 값, 표본이 적다).
 
 Aside 2.x(2026-12)에 맞춘 판은 0.3.0부터다. 0.2.0 이하는 Aside 2.x에서 세션 기록을 읽지 못하고, exe를 문서·다운로드 폴더 밖에 두면
 조사 지시 파일도 읽지 못한다. 바뀐 점은 [docs/aside-interface.md](docs/aside-interface.md)에 있다.
+0.3.1 이하는 Aside가 잠시 응답하지 않을 때 Aside 창을 여러 개 띄울 수 있다. 0.3.2부터 막는다.
 
 ## English summary
 
@@ -209,6 +212,7 @@ python -m pubfinder search --config pubfinder.local.toml --title "논문명" --v
 | `primary:instructions_unreadable` | 조사 세션이 지시 파일(`instructions.txt`)을 읽지 못함 | 설정 파일 `[aside]`에 `instructions_file = false`를 넣어 지시를 통째로 보내기 |
 | `…:invalid_result:…` | 조사 결과 형식 오류 | 다시 실행 |
 | 상태 `not_found` | 논문을 찾지 못함 | 학술대회명·연도 확인. 다른 학회 논문일 수 있음 |
+| 주의 `확인 조사를 끝내지 못해 …` | 세 번째 확인 조사가 실패함. 나머지 결과는 그대로 쓸 수 있다 | 한쪽만 찾은 항목이 필요하면 다시 실행 |
 | 개최국·구분 미채택, 사유 `행사연도가 입력 연도와 같다는 확인이 없음` | 연도 없음 | `--year` 넣고 다시 실행 |
 
 `primary`는 1차 조사, `review`는 2차 조사다. 조사 중 Ctrl+C로 멈추면 이 프로그램이 띄운 Aside 세션도 함께 멈춘다.
@@ -249,9 +253,12 @@ Import-Csv papers.csv | ForEach-Object {
    설정 파일 `[aside] instructions_file = false`로 끄면 지시문 전체를 그대로 보낸다. 다른 PC의 Aside(host가 local이 아님)에는 늘 전체를 보낸다.
 2. Aside 세션 두 개를 동시에 돌린다. 두 세션은 서로의 답을 보지 못한다.
 3. 2차 조사가 원문 근거를 하나도 남기지 않았으면 한 번 다시 돌린다.
-4. 두 조사가 적은 근거 주소를 프로그램이 Aside 브라우저로 다시 열어 인용이 원문에 있는지 본다.
-5. 웹을 쓰지 않는 Aside 세션 하나가 두 결과를 항목별로 대조한다.
-6. 채택 규칙으로 판정해 결과 JSON을 만든다.
+4. 한쪽 조사만 값을 낸 항목이나 한쪽만 같은 논문이라고 본 경우가 있으면 세 번째 세션(확인 조사)을 한 번 돌린다. 근거 위치(주소와 위치 설명)만
+   주고 값·인용·사유는 알려 주지 않는다. 1차가 논문을 찾지 못했거나 남은 시간이 모자라면 건너뛴다. 실패해도 조사는 이어진다.
+   끄려면 `--no-confirmation`이나 설정 `[research] confirmation = false`, 창의 설정 탭 체크 칸을 쓴다.
+5. 조사들이 적은 근거 주소를 프로그램이 Aside 브라우저로 다시 열어 인용이 원문에 있는지 본다.
+6. 웹을 쓰지 않는 Aside 세션 하나가 두 결과를 항목별로 대조한다. 확인 조사를 했으면 한쪽이 낸 값과 확인 조사 값을 한 번 더 대조한다.
+7. 채택 규칙으로 판정해 결과 JSON을 만든다.
 
 ## 채택 규칙
 
@@ -261,15 +268,18 @@ Import-Csv papers.csv | ForEach-Object {
 | 논문 6개 | 위 조건과 두 조사 모두 같은 논문이라고 판단, 대조도 같은 논문에 동의 |
 | 개최국, 국내·국제 구분 | 위 조건과 두 조사의 행사연도가 입력 연도와 같음, 역할 표지가 있는 직접 인용이 두 조사 모두 다시 연 원문에서 확인됨 |
 | 행사명·기간·주관·장소 | 공통 조건만. 같은 논문 합의가 없어도 채택 가능 |
+| 한쪽 조사만 값을 낸 항목 | 확인 조사도 값을 내고 대조가 agree. 항목별 조건은 위와 같고, 날짜는 연도가 행사연도와 같아야 한다. 결과에 `확인 조사로 채택`으로 나온다 |
 
 개최국과 국내·국제 구분을 뺀 항목에서 인용 확인은 채택 조건으로 쓰지 않고 `quote_verified`로 기록만 한다.
-대조 세션이 답을 못 내면 더 엄격한 문자열 일치 규칙으로 판정한다. 자세한 규칙은 [docs/adoption-rules.md](docs/adoption-rules.md)에 있다.
+대조 답의 형식이 틀리면 한 번 더 대조하고, 그래도 답을 못 얻으면 더 엄격한 문자열 일치 규칙으로 판정한다. 자세한 규칙은 [docs/adoption-rules.md](docs/adoption-rules.md)에 있다.
 
-채택은 두 조사가 서로 모르게 같은 값을 냈다는 뜻이다. 공식 일정표와 맞춰 본 값은 아니다.
+채택은 두 조사가 서로 모르게 같은 값을 냈다는 뜻이다. 확인 조사로 채택한 값은 위치를 넘겨받은 세션이 값을 모른 채 같은 값을 읽었다는 뜻이라
+독립성이 그보다 약하다. 어느 쪽도 공식 일정표와 맞춰 본 값은 아니다.
 
 ## 측정 결과
 
 공개 일정표가 있는 학술대회 논문으로 실제 Aside를 돌린 결과다(모델 anthropic/claude-sonnet-5-5, 추론 강도 medium).
+2026-11에 확인 조사 없이 잰 값이다.
 
 | 항목 | 2025년 행사 20건 | 2026년 행사 20건 |
 | --- | --- | --- |
@@ -305,6 +315,7 @@ Import-Csv papers.csv | ForEach-Object {
 | `--out` | 실행 기록 폴더(기본 `pubfinder-runs`) |
 | `--json` | 결과 JSON 전체를 표준출력으로 |
 | `--no-korean-place-rule` | 국가명 없는 한글 장소를 한국 개최로 보는 규칙 끄기 |
+| `--no-confirmation` | 한쪽 조사만 찾은 항목을 세 번째 세션으로 확인하지 않기 |
 | `--excluded-domain` | 근거로 받지 않을 도메인(기본 arxiv.org) |
 | `--run-deadline` | 한 건 전체 상한(초, 기본 3600) |
 | `--keep-captures` | 다시 연 원문 본문을 실행 기록에 남기기 |
@@ -353,7 +364,8 @@ research_timeout = 1200
 capture_timeout = 150
 reconcile_timeout = 180
 instructions_file = true                # 조사 지시 본문을 파일로 넘긴다(host가 local일 때)
-autostart = false                       # true면 app_path의 Aside 앱을 한 번 시작
+daemon_guard = true                     # Aside 앱이 응답하지 않는 동안 CLI를 부르지 않는다(부르면 Aside 창이 또 열린다)
+autostart = false                       # true면 꺼져 있을 때 app_path의 Aside 앱을 한 번 시작
 app_path = ""
 
 [research]
@@ -362,6 +374,7 @@ korean_place_as_korea = true
 excluded_domains = ["arxiv.org"]
 run_deadline = 3600
 keep_captures = false
+confirmation = true                     # 한쪽 조사만 찾은 항목을 세 번째 세션으로 확인한다
 ```
 
 ## 결과 파일 칸
@@ -373,7 +386,8 @@ keep_captures = false
 | `fields.<항목>.value` | 채택값 |
 | `fields.<항목>.evidence` | 근거 주소·인용·위치, 인용 확인 여부 |
 | `fields.<항목>.reason`, `reason_text` | 미채택 사유 코드와 설명 |
-| `fields.<항목>.candidates` | 1차·2차 조사가 각각 낸 값과 근거 |
+| `fields.<항목>.candidates` | 1차·2차 조사가 각각 낸 값과 근거. 확인 대상이었으면 확인 조사(`confirm`)의 것도 |
+| `fields.<항목>.adopted_by` | 확인 조사로 채택했을 때만 `confirmation` |
 | `conflicts` | 두 조사가 서로 다른 값을 낸 항목 |
 | `input_differences` | 채택값이 입력과 다른 항목 |
 | `captures` | 근거 주소별 다시 열기 상태와 확인된 인용 수 |
@@ -412,6 +426,8 @@ keep_captures = false
 ## 한계
 
 - Aside가 업데이트되면 깨질 수 있다. 쓰는 접점 가운데 여러 개가 공개 문서에 없다. 업데이트 뒤에는 `check-aside`로 점검한다.
+- Aside 앱이 켜져 있는데 응답하지 않으면 45초까지 기다렸다가 `aside_daemon_unresponsive`로 끝난다. 앱을 완전히 끄고 다시 켠다.
+  Aside가 정상인데도 계속 나오면 설정 파일 `[aside]`에 `daemon_guard = false`를 적는다.
 - 다른 Aside 작업과 동시에 돌리면 세션이 엉킬 수 있다.
 - 주관(측정 40건 중 2건)은 거의 채택되지 않는다. 원문에 역할 표지가 드물다.
 - 같은 약칭을 쓰는 행사가 여럿이면 다른 행사를 찾아갈 수 있다. 이때는 채택되지 않는다.
@@ -423,7 +439,8 @@ keep_captures = false
 | 경로 | 내용 |
 | --- | --- |
 | `src/pubfinder/query.py` | 입력과 연도 읽기 |
-| `src/pubfinder/prompts.py` | 1차·2차 조사 지시문 |
+| `src/pubfinder/prompts.py` | 1차·2차·확인 조사 지시문 |
+| `src/pubfinder/confirmation.py` | 확인 조사의 대상·위치 뽑기와 합성 보고 |
 | `src/pubfinder/results.py` | 조사 결과 파일 읽기와 형식 검사 |
 | `src/pubfinder/reconcile.py` | 대조 지시문과 답 읽기 |
 | `src/pubfinder/verdict.py`, `classification.py` | 채택 판정 |

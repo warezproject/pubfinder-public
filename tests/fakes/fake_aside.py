@@ -202,7 +202,7 @@ def exec_session(args: list[str]) -> int:
     model = option(args, "--model")
     path = re.search(r"fs\.writeFile로 (\./artifacts/cpf/[^ ]+/result\.json)", prompt)
     if "학술대회 발표 조사 대조" in prompt:
-        role = "reconcile"
+        role = "reconcile-confirm" if "대조(확인)" in prompt else "reconcile"
     else:
         role = path.group(1).split("/")[-2] if path else "unknown"
     plan = dict((data.get("exec") or {}).get(role) or {})
@@ -245,7 +245,8 @@ def exec_session(args: list[str]) -> int:
         return 0
     values = {"run_id": run_id}
     for key, pattern in (("input_fingerprint", r'"input_fingerprint": "([0-9a-f]{64})"'),
-                         ("review_run_id", r'"review_run_id": "([0-9a-f-]{36})"')):
+                         ("review_run_id", r'"review_run_id": "([0-9a-f-]{36})"'),
+                         ("confirmation_run_id", r'"confirmation_run_id": "([0-9a-f-]{36})"')):
         found = re.search(pattern, prompt)
         values[key] = found.group(1) if found else ""
     deadline = time.time() + float(plan.get("sleep", 0))
@@ -262,6 +263,12 @@ def exec_session(args: list[str]) -> int:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(_fill(result, values), ensure_ascii=False), encoding="utf-8")
     final_text = plan.get("final_text", f"RESEARCH_DONE {run_id}")
+    if "final_text_next" in plan:
+        # 이 역할의 두 번째 세션부터는 다른 답을 낸다.
+        seen = Path(os.environ["CPF_FAKE_HOME"]) / f"seen-{role}"
+        if seen.exists():
+            final_text = plan["final_text_next"]
+        seen.write_text("1", encoding="utf-8")
     if isinstance(final_text, dict):
         final_text = "대조 결과입니다.\n" + json.dumps(final_text, ensure_ascii=False)
     _record(folder, session_id, model=plan.get("model_used", model), final_text=final_text,

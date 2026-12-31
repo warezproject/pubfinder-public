@@ -30,19 +30,21 @@
 | `aside account status --account <계정>` 출력의 `<계정> … signed in` 줄 | 로그인 확인 | 명령은 예, 출력 모양은 아니오 |
 | 앱이 꺼졌을 때 문구(`isn't running`, `Start Aside Browser`, `is not connected to the daemon`) | 앱 꺼짐 판정 | 아니오 |
 | `aside host profiles --host <호스트>` 출력의 `<UUID> <이름> connected` 줄 | 프로필 하나로 정하기 | 명령은 예, 출력 모양은 아니오 |
-| `aside exec --account --host [--profile] --model --effort --speed <지시>` | 조사·대조 세션 | 예 |
+| `aside exec --account --host [--profile] --model --effort --speed <지시>` | 조사·확인·대조 세션 | 예 |
 | 표준오류의 `created new session: <ID>` 줄 | 세션 ID 읽기 | 아니오(도움말은 세션 ID가 표준오류로 간다고만 적음) |
 | 세션을 띄우지 못한 `exec`의 표준출력 또는 표준오류 ` • Error <문구>` 줄 | 기동 실패·쓸 수 없는 모델 판정 | 아니오 |
 | `aside session stop --account <계정> <ID>` | 시간 초과·중단 때 이 프로그램의 세션만 멈춤 | 예 |
 | `aside session list --account <계정>` 출력의 `<ID> <상태>` 줄 | 중단 때 실행 중인지 보기 | 명령은 예, 출력 모양은 아니오 |
 | `aside session inspect --account <계정> --host <호스트> <ID> --json` | 2.x 세션 기록(상태·모델·마지막 답·오류) | 예(2.x) |
 | `aside-daemon` 프로세스 파일의 판(PowerShell `Get-Process`) | CLI와 데몬의 판 앞자리 비교 | 아니오 |
+| 데몬 `http://127.0.0.1:21420/health`의 `{"ready": true}` | 데몬이 준비됐는지 보기(CLI를 부르기 전, 0.3.2부터) | 아니오 |
 | `aside repl --account --host [--profile] <스크립트>` | 근거 다시 열기, 브라우저 연결 확인 | 예(제한 120초) |
 
 ## 파일
 
 | 접점 | 쓰는 곳 | 공개 문서 |
 | --- | --- | --- |
+| `%LOCALAPPDATA%\Aside\User Data\lockfile`(앱이 켜져 있는 동안 다른 프로그램이 열지 못한다) | 앱이 켜져 있는지 보기(0.3.2부터) | 아니오 |
 | 세션 폴더 `<홈>/u/<번호>/sessions/<날짜>_<세션ID>/` | 결과 파일·세션 기록 찾기 | 아니오 |
 | 세션 폴더의 `messages.jsonl`(role, model, provider, usage, stopReason, errorMessage, content) | 1.x: 모델 확인, 사용량, 오류 분류, 대조 답, 잔액 부족 판정 | 아니오 |
 | 계정 폴더 `state.db`의 `session_turns`(final_assistant_message, token_usage, aborted_at, abort_reason) | 2.x: 사용량·비용, 실제 응답 모델 | 아니오 |
