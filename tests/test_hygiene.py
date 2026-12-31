@@ -40,7 +40,7 @@ _AUTHOR_BLOCKS = {
 _DOC_NUMBER = re.compile(r"(?<!\d)\d{4}-20\d{2}-\d{5}(?!\d)")
 _CHALLENGE_WORDS = re.compile(r"captcha|turnstile|cloudflare|challenge", re.IGNORECASE)
 _CHALLENGE_FILES = {
-    "README.md", "docs/decisions.md", "docs/aside-interface.md", "docs/adoption-rules.md",
+    "README.md", "docs/aside-interface.md", "docs/adoption-rules.md",
     "src/pubfinder/prompts.py", "src/pubfinder/aside/capture.py",
     "src/pubfinder/aside/pages.py", "src/pubfinder/quotes.py",
     "src/pubfinder/output.py",

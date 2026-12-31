@@ -154,7 +154,7 @@ python -X utf8 -B -m unittest discover -s tests -t .   # 시험(네트워크·As
 python scripts/build_exe.py                             # dist/에 exe와 zip 생성(Python 3.11.9)
 ```
 
-문서: [채택 규칙](docs/adoption-rules.md) · [Aside 연동](docs/aside-interface.md) · [결정 기록](docs/decisions.md)
+문서: [채택 규칙](docs/adoption-rules.md) · [Aside 연동](docs/aside-interface.md)
 
 ## 만든 사람
 
