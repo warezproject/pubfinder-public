@@ -75,7 +75,7 @@ class RunOptions:
     # 한 건 전체 상한(초). 세션 실행·재시도·다시 열기·대조가 모두 이 안에서 돈다.
     run_deadline: float = 3600.0
     keep_captures: bool = False
-    # 한쪽 조사만 찾은 항목을 세 번째 세션으로 확인한다(2026-12-31 사용자 지시). 끄면 세션 두 개로만 조사한다.
+    # 한쪽 조사만 찾은 항목을 세 번째 세션으로 확인한다. 끄면 세션 두 개로만 조사한다.
     confirmation: bool = True
     extra: dict = field(default_factory=dict)
 

@@ -158,6 +158,4 @@ python scripts/build_exe.py                             # dist/에 exe와 zip �
 
 ## 만든 사람
 
-<!-- author:start -->
 Seongjin Bae · ETRI Library · <sjbae7@etri.re.kr>
-<!-- author:end -->

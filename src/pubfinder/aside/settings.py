@@ -1,4 +1,4 @@
-"""Aside 실행 설정. 모델과 추론 강도는 기본값이 없고 사용자가 정해야 한다(2026-11-15 결정)."""
+"""Aside 실행 설정. 모델과 추론 강도는 기본값이 없고 사용자가 정해야 한다."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ class AsideSettings:
     model: str
     effort: str
     executable: str = field(default_factory=default_executable)
-    # 공급자가 한도·잔액·연결 문제로 `model`을 거절하면 그 세션을 한 번 다시 돌릴 모델(2026-11-25 사용자 지시). 비우면 바꾸지 않는다.
+    # 공급자가 한도·잔액·연결 문제로 `model`을 거절하면 그 세션을 한 번 다시 돌릴 모델. 비우면 바꾸지 않는다.
     fallback_model: str = ""
     # 실행 파일 앞에 붙일 명령(시험에서 가짜 CLI를 `python fake.py`로 부를 때 쓴다).
     launcher: tuple[str, ...] = ()
@@ -40,7 +40,7 @@ class AsideSettings:
     # 같은 프로세스의 `aside exec` 시작 사이 최소 간격(초). 동시 세션이 계정 자격 파일을 함께 읽다 잠금 오류로 끝난
     # 기록이 있어 시작 시각만 벌린다. 0이면 끈다.
     launch_interval: float = 2.0
-    # 조사 지시 본문을 실행 기록 폴더의 파일로 쓰고 세션에는 그 파일을 읽으라는 짧은 지시만 보낸다(2026-11-25 사용자 지시).
+    # 조사 지시 본문을 Aside 계정 폴더의 파일로 쓰고 세션에는 그 파일을 읽으라는 짧은 지시만 보낸다.
     # 세션이 이 PC의 파일을 읽어야 하므로 host가 "local"일 때만 쓴다. 끄면 지시문 전체를 명령줄로 보낸다.
     instructions_file: bool = True
     # 앱은 켜져 있는데 데몬이 준비되지 않은 동안 CLI를 부르지 않는다(부르면 Aside 창이 또 열린다). Windows·host "local"만.

@@ -15,11 +15,11 @@ PRIMARY_SCHEMA = "cpf-conference-primary-v1"
 REVIEW_SCHEMA = "cpf-conference-review-v1"
 CONFIRM_SCHEMA = "cpf-conference-confirmation-v1"
 DONE_MARKER = "RESEARCH_DONE"
-# 지시 본문을 파일로 넘길 때 실행 기록 폴더(`exec-<역할>/`)에 쓰는 파일 이름과, 세션이 그 파일을 못 읽었을 때의 끝 표시.
+# 조사 세션이 읽는 지시 파일의 이름과, 세션이 그 파일을 못 읽었을 때의 끝 표시.
 INSTRUCTIONS_FILE = "instructions.txt"
 UNREADABLE_MARKER = "INSTRUCTIONS_UNREADABLE"
 
-# 사용자 결정(2026-11-15): 사람 확인 화면 누르기 지시문을 모든 조사 세션 지시 앞에 늘 붙인다.
+# 사람 확인 화면을 만났을 때의 지시. 모든 조사 세션 지시 앞에 늘 붙인다.
 HUMAN_VERIFICATION_RULES = """[공개 원문 CAPTCHA 처리: 모든 조사에 적용하는 공통 지시]
 - 공개 논문·학회 페이지에서 CAPTCHA·Cloudflare·Turnstile 사람 확인이 나오면 즉시 blocked로 끝내지 않는다.
 - 로그인·회원가입·결제·폼 제출 금지의 예외로, 공개 원문 열람을 위한 사람 확인 전용 체크박스와 확인 버튼만 조작한다.
@@ -34,7 +34,7 @@ HUMAN_VERIFICATION_RULES = """[공개 원문 CAPTCHA 처리: 모든 조사에 �
 
 """
 
-# 2026-11-23 같은 Aside로 돈 조사 세션 전사 1,155개 분석: 화면 캡처의 34%가 시간 초과로 실패하고 1회에 약 30초를 기다렸다.
+# 화면 캡처는 시간 초과로 자주 실패하고, 한 번 실패할 때마다 약 30초를 기다린다.
 # PDF·이미지는 파일을 받아 텍스트로 먼저 읽고, 스크린샷은 시간 제한을 둔 마지막 수단으로 쓰게 한다.
 PAGE_READING_RULES = """[PDF·이미지·화면 읽기: 브라우저 탭으로 문서를 읽는 조사에 적용하는 공통 지시]
 - PDF·이미지 탭은 snapshot에 뷰어 단추·파일명만 보이고 본문이 없는 경우가 많다. 이때 스크린샷으로 읽으려 하지 말고 먼저
@@ -247,7 +247,7 @@ def with_common_rules(prompt: str) -> str:
 
 
 def build_pointer_prompt(source: dict, *, run_id: str, instructions_path: str, instructions_chars: int) -> str:
-    """지시 본문을 파일로 넘길 때 세션에 직접 보내는 짧은 지시(사용자 지시 2026-11-25).
+    """지시 본문을 파일로 넘길 때 세션에 직접 보내는 짧은 지시.
 
     본문(공통 지시 + 조사 지시문 전체)은 `instructions_path` 파일에 있고, 세션이 `fs.readFile`로 읽어 따른다.
     여기에는 입력 단서만 싣는다. 1차 조사의 입력 지문 같은 역할별 값은 파일에만 있다.

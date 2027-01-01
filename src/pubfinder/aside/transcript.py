@@ -66,7 +66,7 @@ def out_of_credit(summary: dict[str, Any]) -> bool:
     return bool(errors) and bool(_CREDIT_RE.search(errors)) and not str(summary.get("final_text") or "").strip()
 
 
-# 대체 모델로 넘어가는 까닭과 화면 문구(2026-11-25 사용자 결정: 한도·잔액·연결 문제일 때만).
+# 대체 모델로 넘어가는 까닭과 화면 문구. 한도·잔액·연결 문제일 때만 넘어간다.
 REFUSAL_TEXT = {"out_of_credit": "잔액 부족", "usage_limit": "사용량 한도", "auth": "공급자 연결·인증 문제"}
 
 

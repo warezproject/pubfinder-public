@@ -27,7 +27,7 @@ MAX_BATCH_ROWS = 200
 EDITABLE_ASIDE = {"model": str, "effort": str, "fallback_model": str, "executable": str, "research_timeout": float}
 # 비우면 설정 파일에서 키를 지우는 칸. 대체 모델은 비워 저장하면 "바꾸지 않음"이라 키를 남긴다.
 OPTIONAL_ASIDE = {"executable"}
-# 화면의 모델 기본값(2026-11-25 사용자 결정). 설정 파일에 키가 없을 때만 쓴다.
+# 화면의 모델 기본값. 설정 파일에 키가 없을 때만 쓴다.
 # 주 모델은 Aside에 Claude 계정으로 연결한 모델, 대체 모델은 Anthropic API 모델이다. 명령줄에는 기본값이 없다.
 DEFAULT_MODEL = "claude-code/claude-sonnet-5-5"
 DEFAULT_FALLBACK_MODEL = "anthropic/claude-sonnet-5-5"
