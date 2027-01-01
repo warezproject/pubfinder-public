@@ -61,8 +61,9 @@ GUIDE = """pubfinder 처음 쓰는 법
    pubfinder.exe만 따로 옮기면 켜지지 않습니다. 바탕 화면에서 켜고 싶으면 pubfinder.exe의 바로 가기를 만드세요.
 
 2. Aside(https://aside.com)를 설치하고 로그인한 뒤, Aside 설정에서 AI 모델 공급자를 연결하세요.
+   기본 모델은 Claude Sonnet 5.6입니다. Claude 계정(구독)이나 Anthropic API를 연결하면 바로 쓸 수 있습니다.
    Aside 앱의 Settings > Developers에서 CLI도 설치하세요.
-   PowerShell에서 aside login을 실행하고, Aside 앱의 Settings > Account > Devices에서 승인하세요.
+   PowerShell에서 aside login을 실행하고, Aside 앱 설정(Settings)의 Devices 화면에서 승인하세요.
    aside --version이 1.로 시작하면 aside update로 올리세요.
 
 3. pubfinder.exe를 실행하세요.
@@ -80,8 +81,10 @@ GUIDE = """pubfinder 처음 쓰는 법
 - 조사할 때마다 Aside에 연결한 AI 모델의 사용료가 듭니다. 지난 기록이 있으면 시작 전에 어림한 값을 보여 줍니다.
 - 여러 편은 '여러 편 조사'에서 CSV 파일로 한 번에 조사할 수 있습니다. 창을 닫아도 남은 논문은 다음에 이어서 할 수 있습니다.
 - 설정과 결과는 %LOCALAPPDATA%\\pubfinder 폴더에 저장됩니다. 0.4.0부터는 새 버전을 어느 폴더에 풀어도 그대로 이어집니다.
+- 프로그램을 지울 때는 이 폴더를 지우세요. 설정과 지난 결과까지 지우려면 %LOCALAPPDATA%\\pubfinder 폴더도 지우세요.
 - 0.3 버전을 쓰던 경우 예전 폴더를 먼저 지우지 마세요. 0.3의 설정과 결과는 그 폴더 안에 있습니다.
-  처음 켠 화면의 '전에 쓰던 기록 가져오기'에서 그 폴더를 골라 가져온 뒤에 지우세요.
+  예전 pubfinder를 닫고, 새 버전을 처음 켠 화면의 '전에 쓰던 기록 가져오기'에서 그 폴더를 골라 가져온 뒤에 지우세요.
+  이 폴더를 예전 폴더에 덮어썼다면 지우지 마세요. 새 프로그램도 그 안에 있습니다.
   이미 '시작하기'를 눌렀으면 '설정'의 '전에 쓰던 기록'에서 지난 결과만 가져올 수 있습니다.
 
 자세한 설명: https://github.com/warezproject/pubfinder-public
@@ -153,7 +156,7 @@ def third_party_notices(found: dict[str, str], licenses: dict[str, str]) -> str:
         ("libffi 3.4.4", "MIT", "libffi-3.4.4-LICENSE.txt"),
         ("bzip2 1.0.8", "bzip2 License(BSD 계열)", "bzip2-1.0.8-LICENSE.txt"),
         ("xz(liblzma) 5.2.5", "퍼블릭 도메인", "xz-5.2.5-COPYING.txt"),
-        # Aside 2.x 세션의 사용량을 계정 DB에서 읽으려고 sqlite3를 쓴다(0.3.0부터).
+        # Aside 2.x 세션의 사용량을 계정 DB에서 읽으려고 sqlite3를 쓴다.
         (f"SQLite {found.get('sqlite', '')}".strip(), "퍼블릭 도메인(https://sqlite.org/copyright.html)", ""),
         (f"Tcl {found['tcl']}", "Tcl/Tk License(BSD 계열)", "tcl-8.6.12-license.txt"),
         (f"Tk {found['tcl']}", "Tcl/Tk License(BSD 계열)", "tk-8.6.12-license.txt"),

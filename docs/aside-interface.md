@@ -5,7 +5,7 @@
 
 1.x의 명령과 출력은 CLI 1.26.1113.1717, 2.x에서 바뀐 점은 CLI 2.26.1220.1820과 데몬 2.26.1220.2046에서 확인했다.
 
-## Aside 2.x에서 바뀐 점(2026-12-21 확인, pubfinder 0.3.0에서 반영)
+## Aside 2.x에서 바뀐 점(2026-12-21 확인)
 
 | 바뀐 점 | 확인한 모양 | pubfinder가 하는 일 |
 | --- | --- | --- |
@@ -36,15 +36,15 @@
 | `aside session list --account <계정>` 출력의 `<ID> <상태>` 줄 | 중단 때 실행 중인지 보기 | 명령은 예, 출력 모양은 아니오 |
 | `aside session inspect --account <계정> --host <호스트> <ID> --json` | 2.x 세션 기록(상태·모델·마지막 답·오류) | 예(2.x) |
 | `aside-daemon` 프로세스 파일의 판(PowerShell `Get-Process`) | CLI와 데몬의 판 앞자리 비교 | 아니오 |
-| 데몬 `http://127.0.0.1:21420/health`의 `{"ready": true}` | 데몬이 준비됐는지 보기(CLI를 부르기 전, 0.3.2부터) | 아니오 |
+| 데몬 `http://127.0.0.1:21420/health`의 `{"ready": true}` | 데몬이 준비됐는지 보기(CLI를 부르기 전) | 아니오 |
 | `aside repl --account --host [--profile] <스크립트>` | 근거 다시 열기, 브라우저 연결 확인 | 예(제한 120초) |
 
 ## 파일
 
 | 접점 | 쓰는 곳 | 공개 문서 |
 | --- | --- | --- |
-| `%LOCALAPPDATA%\Aside\User Data\lockfile`(앱이 켜져 있는 동안 다른 프로그램이 열지 못한다) | 앱이 켜져 있는지 보기(0.3.2부터) | 아니오 |
-| 시작 메뉴의 `Aside.lnk` | 창에서 'Aside 켜기'를 눌렀을 때 앱 켜기(0.4.0부터) | 아니오 |
+| `%LOCALAPPDATA%\Aside\User Data\lockfile`(앱이 켜져 있는 동안 다른 프로그램이 열지 못한다) | 앱이 켜져 있는지 보기 | 아니오 |
+| 시작 메뉴의 `Aside.lnk` | 창에서 'Aside 켜기'를 눌렀을 때 앱 켜기 | 아니오 |
 | 세션 폴더 `<홈>/u/<번호>/sessions/<날짜>_<세션ID>/` | 결과 파일·세션 기록 찾기 | 아니오 |
 | 세션 폴더의 `messages.jsonl`(role, model, provider, usage, stopReason, errorMessage, content) | 1.x: 모델 확인, 사용량, 오류 분류, 대조 답, 잔액 부족 판정 | 아니오 |
 | 계정 폴더 `state.db`의 `session_turns`(final_assistant_message, token_usage, aborted_at, abort_reason) | 2.x: 사용량·비용, 실제 응답 모델 | 아니오 |
@@ -55,7 +55,7 @@
 ## REPL 전역 이름
 
 `openTab`, `closeTab`, `listBrowserTabs`, `sleep`, `fetch`, `Buffer`, 탭의 `evaluate`·`content`·`url`·`title`·`frames`·`mouse.click`,
-프레임의 `url`·`locator`. 도움말은 Playwright 꼴 JavaScript라고만 적는다.
+프레임의 `url`·`locator`·`evaluate`·`content`. 도움말은 Playwright 꼴 JavaScript라고만 적는다.
 
 ## 조사 세션 도구 이름(지시문에 적는 것)
 

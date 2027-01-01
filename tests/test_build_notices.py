@@ -47,6 +47,7 @@ class BuildNoticeTests(unittest.TestCase):
         self.assertTrue({"pubfinder/pubfinder.exe", "pubfinder/_internal/pubfinder/글꼴.otf"} <= names)
         self.assertIn("pubfinder.exe만 따로 옮기면 켜지지 않습니다", guide)
         self.assertIn("예전 폴더를 먼저 지우지 마세요", guide)  # 0.3의 결과는 그 폴더 안에 있다.
+        self.assertIn("덮어썼다면 지우지 마세요", guide)  # 압축 속 폴더 이름이 0.3과 같아 덮어쓰기 쉽다.
         self.assertIn("pubfinder/처음 쓰는 법.txt", names)
         for name in build_exe.LICENSE_SOURCES:
             self.assertIn(f"pubfinder/licenses/{name}", names)
