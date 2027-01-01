@@ -1,8 +1,12 @@
+import contextlib
+import io
 import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
+from pubfinder import check, cli
 from pubfinder.aside.settings import SettingsError
 from pubfinder.check import PAGE_URL, PDF_URL, check_aside
 from pubfinder.config import load
@@ -69,6 +73,19 @@ class CheckAsideTests(unittest.TestCase):
             self.assertEqual(rows["exec_session_id"]["detail"]["model"], "backup-provider/backup-model")
             models = [call[call.index("--model") + 1] for call in calls() if call[:1] == ["exec"]]
             self.assertEqual(models, ["fake-provider/fake-model", "backup-provider/backup-model"])
+
+    def test_ctrl_c_stops_the_session_it_started(self):
+        def run_session(*_args, on_session, **_options):
+            on_session("abcd1234")
+            raise KeyboardInterrupt
+
+        client = mock.Mock(**{"settings.research_timeout": 300.0, "run_session": run_session})
+        with self.assertRaises(KeyboardInterrupt):
+            check._check_exec(client, Path("unused"), mock.Mock())
+        client.stop.assert_called_once_with("abcd1234")
+        with mock.patch.object(check, "check_aside", side_effect=KeyboardInterrupt), contextlib.redirect_stderr(io.StringIO()) as text:
+            self.assertEqual(cli.main(["check-aside", "--model", "m/m", "--effort", "low"]), 1)
+        self.assertEqual(text.getvalue().strip(), "점검을 중단했습니다.")
 
     def test_check_reports_broken_capture(self):
         scene = check_scene()

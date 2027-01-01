@@ -6,6 +6,7 @@ import json
 from typing import Any
 
 from .fields import FIELDS
+from .textutil import mend
 
 RECONCILE_SCHEMA = "cpf-conference-reconcile-v1"
 DECISIONS = ("agree", "disagree", "primary_only", "review_only", "neither")
@@ -145,7 +146,7 @@ def _decision(value: object, where: str) -> dict[str, str]:
     reason = item.get("reason", "")
     if decision not in DECISIONS or not isinstance(reason, str):
         raise ValueError(f"reconcile_decision_invalid:{where}")
-    return {"decision": decision, "reason": reason[:_MAX_REASON]}
+    return {"decision": decision, "reason": mend(reason[:_MAX_REASON])}
 
 
 def _decoded_once(payload: object) -> object:

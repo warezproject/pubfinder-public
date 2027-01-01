@@ -25,7 +25,7 @@ PDF_URL = "https://www.w3.org/WAI/ER/tests/xhtml/testfiles/resources/pdf/dummy.p
 
 
 def check_aside(settings: AsideSettings, *, with_exec: bool = False, out_dir: Path = Path("pubfinder-runs/check"),
-                client: AsideClient | None = None, resolve: Any = None) -> dict[str, Any]:
+                client: AsideClient | None = None, resolve: Any = None, cancel: Any = None) -> dict[str, Any]:
     client = client or AsideClient(settings)
     checks: list[dict[str, Any]] = []
 
@@ -33,17 +33,17 @@ def check_aside(settings: AsideSettings, *, with_exec: bool = False, out_dir: Pa
         checks.append({"name": name, "ok": bool(ok), "detail": detail})
         return bool(ok)
 
-    preflight = client.preflight()
+    preflight = client.preflight(cancel)
     record("preflight", preflight.get("status") == "ready", preflight)
-    version = preflight.get("version") or client.version()
+    version = preflight.get("version") or client.version(cancel)
     record("version", bool(version), version)
-    daemon = preflight.get("daemon_version", "") if "daemon_version" in preflight else client.daemon_version()
+    daemon = preflight.get("daemon_version", "") if "daemon_version" in preflight else client.daemon_version(cancel)
     if daemon:
         record("daemon_version", major(daemon) == major(version), {"cli": version, "daemon": daemon})
     if preflight.get("status") == "ready":
-        profile = client.discover_profile()
+        profile = client.discover_profile(cancel)
         record("host_profiles", True, profile or "프로필이 하나로 정해지지 않아 기본 프로필을 씁니다")
-        capturer = Capturer(client, resolve=resolve)
+        capturer = Capturer(client, resolve=resolve, cancel=cancel)
         page = capturer.page(PAGE_URL)
         # 이 공개 화면의 본문 문구는 바뀐 적이 있다(2026-11 확인). 제목과 본문을 함께 본다.
         seen = f"{page.get('title') or ''} {page.get('visible_text') or ''}"
@@ -53,12 +53,12 @@ def check_aside(settings: AsideSettings, *, with_exec: bool = False, out_dir: Pa
         record("repl_file_capture", pdf.get("status") == "fetched" and pdf.get("content_type") == "application/pdf",
                {key: pdf.get(key) for key in ("status", "final_url", "http_status", "content_type", "error_type")})
         if with_exec:
-            _check_exec(client, out_dir, record)
+            _check_exec(client, out_dir, record, cancel)
     return {"ok": all(item["ok"] for item in checks), "aside_version": version,
             "checked_at": time.strftime("%Y-%m-%dT%H:%M:%S"), "with_exec": with_exec, "checks": checks}
 
 
-def _check_exec(client: AsideClient, out_dir: Path, record: Any) -> None:
+def _check_exec(client: AsideClient, out_dir: Path, record: Any, cancel: Any = None) -> None:
     run_id = f"check-{uuid.uuid4().hex[:8]}"
     relpath = f"artifacts/cpf/{run_id}/check/result.json"
     prompt = (f"접점 점검(run_id={run_id}). 웹을 열지 않는다. fs.mkdir로 폴더를 만들고 fs.writeFile로 ./{relpath} 에 "
@@ -68,7 +68,14 @@ def _check_exec(client: AsideClient, out_dir: Path, record: Any) -> None:
     exec_dir = Path(out_dir) / run_id
     timeout = min(300.0, client.settings.research_timeout)
     # 조사와 같은 길로 돌린다. 한도·잔액·연결 문제로 거절되면 설정의 대체 모델로 한 번 다시 한다.
-    result, collected = client.run_session(prompt, exec_dir, relpath, timeout=timeout)
+    started: list[str] = []
+    try:
+        result, collected = client.run_session(prompt, exec_dir, relpath, timeout=timeout, on_session=started.append,
+                                               cancel=cancel)
+    except BaseException:
+        for session_id in started:  # Ctrl+C 등. 띄운 세션이 혼자 계속 돌지 않게 멈춘다.
+            client.stop(session_id)
+        raise
     record("exec_session_id", bool(result.get("session_id")), {key: result.get(key) for key in
                                                                 ("session_id", "model", "termination", "exit_code")})
     if client.fallback:

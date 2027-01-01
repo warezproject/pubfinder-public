@@ -11,6 +11,7 @@ import zlib
 from contextlib import contextmanager
 from pathlib import Path
 
+from pubfinder.aside import client as aside_client
 from pubfinder.aside.settings import AsideSettings
 from pubfinder.prompts import CONFIRM_SCHEMA, PRIMARY_SCHEMA, REVIEW_SCHEMA
 from tests import helpers as h
@@ -88,16 +89,19 @@ def fake_aside(scene: dict):
     """장면 파일·가짜 홈을 만들고 환경 변수를 잠깐 바꾼다. (settings, 폴더, 명령 기록 읽기 함수)를 돌려준다."""
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        (root / "scene.json").write_text(json.dumps(scene, ensure_ascii=False), encoding="utf-8")
+        (root / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
         # 실제 Aside처럼 계정 폴더는 처음부터 있다(지시 파일을 여기에 쓴다).
         (root / "home" / "u" / "0").mkdir(parents=True)
         old = {key: os.environ.get(key) for key in ("CPF_FAKE_SCENARIO", "CPF_FAKE_HOME", "CPF_FAKE_LOG")}
         os.environ.update(CPF_FAKE_SCENARIO=str(root / "scene.json"), CPF_FAKE_HOME=str(root / "home"),
                           CPF_FAKE_LOG=str(root / "calls"))
         settings = AsideSettings(model="fake-provider/fake-model", effort="medium", executable=str(FAKE),
-                                 launcher=(sys.executable, "-X", "utf8", "-B"), home=str(root / "home"),
+                                 launcher=(sys.executable, "-I", "-S", "-X", "utf8", "-B"), home=str(root / "home"),
                                  launch_interval=0.0, research_timeout=60.0, reconcile_timeout=60.0,
                                  capture_timeout=30.0, stop_timeout=10.0)
+
+        # 가짜 세션은 바로 끝나므로 끝났는지를 자주 본다(시험 시간을 줄인다).
+        poll, aside_client.POLL_SECONDS = aside_client.POLL_SECONDS, 0.1
 
         def calls() -> list[list[str]]:
             folder = root / "calls"
@@ -107,6 +111,7 @@ def fake_aside(scene: dict):
         try:
             yield settings, root, calls
         finally:
+            aside_client.POLL_SECONDS = poll
             for key, value in old.items():
                 if value is None:
                     os.environ.pop(key, None)

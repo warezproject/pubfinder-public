@@ -29,9 +29,10 @@ The app and documentation are in Korean. An Aside account with a connected model
 1. [Releases](https://github.com/warezproject/pubfinder-public/releases/latest)에서 `pubfinder-windows.zip`을 받아 압축을 풉니다.
 2. `pubfinder.exe`를 실행합니다. 서명이 없어 Windows 경고가 뜰 수 있습니다. **추가 정보 → 실행**을 누르세요. 기관 PC에서는 보안 정책으로 막힐 수 있습니다.
 3. **설정** 탭에서 모델과 추론 강도를 고르고 저장한 뒤 **점검**을 누릅니다.
-4. **한 건 조사** 탭에 논문 정보를 입력하고 **조사 시작**을 누릅니다. 결과에서 항목을 고르면 근거와 원문 인용이 나옵니다.
+4. **한 건 조사** 탭에 논문 정보를 입력하고 **조사 시작**을 누릅니다. 결과에서 항목을 고르면 근거 문장과 주소, 조사별로 찾은 값이 나옵니다.
 
-여러 편은 **여러 건 조사** 탭에서 CSV로 한꺼번에 조사합니다. 양식은 **예시 CSV 저장**으로 받습니다. 지난 결과는 엑셀용 CSV로 저장할 수 있습니다.
+여러 편은 **여러 건 조사** 탭에서 CSV로 한꺼번에 조사합니다. 양식은 **예시 CSV 저장**으로 받습니다. 결과는 엑셀 파일(.xlsx)이나 CSV로 저장할 수 있습니다.
+한 편에서 오류가 나도 나머지는 계속 조사합니다. Aside가 꺼지는 것처럼 계속할 수 없는 문제가 생기면 멈추고, 남은 논문만 CSV로 저장해 이어서 조사할 수 있습니다.
 
 설정(`pubfinder.local.toml`)과 결과(`pubfinder-runs`)는 exe와 같은 폴더에 저장됩니다. 새 버전으로 바꿀 때 함께 옮기면 그대로 이어서 쓸 수 있습니다.
 exe 폴더에 쓸 수 없으면 `%LOCALAPPDATA%\pubfinder`에 저장됩니다.
@@ -72,7 +73,7 @@ python -m pubfinder search --config pubfinder.local.toml --title "논문명" --v
 
 | 옵션 | 설명 |
 | --- | --- |
-| `--year` | 발표 연도. 연도를 알 수 없으면 개최국과 국내·국제 구분은 채택되지 않습니다 |
+| `--year` | 발표 연도. 연도를 알 수 없으면 개최국과 국내·국제 구분은 확인하지 않습니다 |
 | `--no-confirmation` | 한쪽만 찾은 항목의 추가 확인 생략 |
 | `--fallback-model` | 사용량 한도나 잔액 부족으로 모델을 쓸 수 없을 때 대신 쓸 모델 |
 | `--research-timeout` | 조사 세션 하나의 제한 시간(초, 기본 1200) |
@@ -92,27 +93,27 @@ Start-Process -Wait -NoNewWindow .\pubfinder.exe -ArgumentList 'check-aside','--
 지어낸 논문으로 만든 예시입니다.
 
 ```
-상태: verified (같은 논문의 발표일·제목까지 확인됨)
-  ✓ 발표일: 2026-06-10 (인용 확인) https://imagconf.example.org/2026/program
-  ✓ 장소: Busan, Republic of Korea (인용 확인) https://imagconf.example.org/2026/
-  ✓ 세션: B2: Probing Methods (인용 확인, 확인 조사로 채택) https://imagconf.example.org/2026/program
-  · 발표 시각: 미채택 - 두 조사 모두 확인하지 못함
+상태: verified (확인됨. 발표일과 제목을 확인했습니다. 같은 논문인지는 근거를 한 번 열어 확인하세요.)
+  ✓ 발표일: 2026-06-10 (원문 확인) https://imagconf.example.org/2026/program
+  ✓ 장소: Busan, Republic of Korea (원문 확인) https://imagconf.example.org/2026/
+  ✓ 세션: B2: Probing Methods (원문 확인, 한 번 더 확인해 일치) https://imagconf.example.org/2026/program
+  · 발표 시각: 확인 못 함 - 두 조사 모두 찾지 못함
 ```
 
-| 상태 | 의미 |
-| --- | --- |
-| `verified` | 같은 논문임을 확인하고 발표일과 제목을 채택 |
-| `partial` | 일부 항목만 채택 |
-| `not_verified` | 채택한 항목 없음 |
-| `not_found` | 논문을 찾지 못함 |
-| `blocked` | 사이트 접근이 막힘 |
-| `failed` | 조사를 끝내지 못함 |
+| 상태 | 창에 나오는 말 | 의미 |
+| --- | --- | --- |
+| `verified` | 확인됨, 제목 다름 | 발표일과 제목을 확인. 찾은 제목이 입력과 다르면 '제목 다름' |
+| `partial` | 발표일 확인 안 됨, 제목 확인 안 됨, 행사 정보만 확인 | 일부 항목만 확인 |
+| `not_verified` | 확인된 것 없음 | 확인한 항목 없음 |
+| `not_found` | 찾지 못함 | 논문을 찾지 못함(발표하지 않았다는 뜻은 아님) |
+| `blocked` | 접근 막힘 | 사이트 접근이 막힘 |
+| `failed` | 끝내지 못함, 취소함 | 조사를 끝내지 못함 |
 
 - **조사 항목:** 행사명, 시작일, 종료일, 주관, 장소, 개최국, 국내·국제 구분, 발표일, 한글 제목, 영문 제목, 저자, 세션, 발표 시각
-- **인용 확인**은 근거 페이지를 다시 열었을 때 인용문이 실제로 있었다는 뜻입니다.
-- 채택된 값도 틀릴 수 있으니 중요한 정보는 근거 페이지에서 확인하세요.
+- **확인**은 따로 한 두 조사의 값이 같다는 뜻이고, **원문 확인**은 근거 페이지를 다시 열었을 때 그 문장이 실제로 있었다는 뜻입니다.
+- 확인된 값도 틀릴 수 있으니 중요한 정보는 근거 페이지에서 확인하세요.
 
-각 조사가 낸 값, 미채택 사유, 사용료는 `pubfinder-runs/<실행 ID>/result.json`에 저장됩니다. 판정 기준은 [채택 규칙](docs/adoption-rules.md)에 있습니다.
+각 조사가 낸 값, 확인하지 못한 까닭, 사용료는 `pubfinder-runs/<실행 ID>/result.json`에 저장됩니다. 판정 기준은 [채택 규칙](docs/adoption-rules.md)에 있습니다.
 
 ## 정확도
 
@@ -138,7 +139,7 @@ Start-Process -Wait -NoNewWindow .\pubfinder.exe -ArgumentList 'check-aside','--
 | `research_unavailable` | 모델 연결과 사용량 한도 확인 |
 | `incomplete` | 제한 시간을 늘려 다시 실행 |
 | `instructions_unreadable` | 설정 파일 `[aside]`에 `instructions_file = false` 추가 |
-| `result_missing`, `invalid_result`, `research_not_started` | 다시 실행 |
+| `result_missing`, `invalid_result`, `research_not_started`, `unexpected_error` | 다시 실행 |
 
 ## 주의할 점
 

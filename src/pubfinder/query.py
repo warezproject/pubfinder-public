@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .textutil import fingerprint, has_hangul
+from .textutil import fingerprint, has_hangul, mend
 
 _YEAR = re.compile(r"(?<!\d)((?:19|20)\d{2})(?!\d)")
 MAX_TITLE = 2000
@@ -71,7 +71,7 @@ def resolve_year(raw: str, venue: str) -> tuple[str, str]:
 
 
 def _clean(value: object) -> str:
-    return re.sub(r"\s+", " ", str(value or "")).strip()
+    return re.sub(r"\s+", " ", mend(str(value or ""))).strip()
 
 
 def make_query(title: str, venue: str, authors: list[str] | tuple[str, ...], year: str = "") -> Query:
@@ -90,4 +90,4 @@ def make_query(title: str, venue: str, authors: list[str] | tuple[str, ...], yea
         raise QueryError("저자는 100명, 이름은 300자 이내여야 합니다")
     resolved, source = resolve_year(year, venue)
     return Query(title=title, venue=venue, authors=tuple(names), year=resolved, year_source=source,
-                 year_input=(year or "").strip())
+                 year_input=mend((year or "").strip()))

@@ -245,11 +245,19 @@ class FailureTests(unittest.TestCase):
         scene["exec"]["review"]["sleep"] = 30
         with scenes.fake_aside(scene) as (settings, root, calls):
             runner = Run(h.make_test_query(), settings, RunOptions(out_dir=root / "runs"), resolve=scenes.fake_resolve)
-            threading.Timer(3.0, runner.cancel.set).start()
+
+            def press() -> None:
+                # 정한 시간 뒤에 누르면, PC가 바쁠 때 2차 조사가 뜨기도 전에 취소가 들어간다.
+                deadline = time.monotonic() + 30
+                while len(runner.sessions) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                runner.cancel.set()
+
+            threading.Thread(target=press, daemon=True).start()
             started = time.monotonic()
             result = runner.execute()
             self.assertLess(time.monotonic() - started, 20)
-            self.assertEqual(result["reason"], "primary:incomplete")
+            self.assertEqual(result["reason"], "cancelled")
             stopped = {call[-1] for call in calls() if call[:2] == ["session", "stop"]}
             self.assertEqual(stopped, {result["run"]["sessions"][role]["session_id"] for role in ("primary", "review")})
 

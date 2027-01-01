@@ -5,58 +5,12 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .fields import COUNTRY_CODE_KEY, FIELDS, LABELS, group
+from .fields import COUNTRY_CODE_KEY, FIELDS, LABELS, TITLE_FIELDS, group
+from .present import FieldView, confirmed_count, field_views, notices, reason_text, same_title, state_of
 from .query import Query
 from .textutil import fingerprint, normalized, text_key
 
 RESULT_SCHEMA = "cpf-result-v1"
-
-REASON_TEXT = {
-    "reconcile_agree": "채택",
-    "outcome_not_found": "1차 조사가 논문을 찾지 못함(not_found)",
-    "one_sided": "한쪽 조사만 값을 냄",
-    "unconfirmed": "두 조사 모두 확인하지 못함",
-    "reconcile_disagree": "두 조사의 값이 다름(대조 결정)",
-    "reconcile_primary_only": "1차 조사만 값을 냄(대조 결정)",
-    "reconcile_review_only": "2차 조사만 값을 냄(대조 결정)",
-    "reconcile_neither": "대조가 두 값을 인정하지 않음",
-    "identity_not_agreed": "같은 논문이라는 합의가 없음",
-    "event_year_unconfirmed": "행사연도가 입력 연도와 같다는 확인이 없음(연도 입력 권장)",
-    "capture_unverified": "인용이 다시 연 원문에서 확인되지 않음",
-    "values_differ": "두 조사의 값이 다름",
-    "core_not_verified": "핵심(같은 논문·행사연도·발표일·제목)이 확인되지 않아 채택하지 않음",
-    "country_code_missing": "국가 코드가 없음",
-    "country_code_invalid": "국가 코드 꼴이 틀림",
-    "country_ambiguous": "개최국이 분명하지 않음",
-    "country_direct_evidence_missing": "개최국을 직접 밝힌 인용이 없음",
-    "country_online_only": "온라인 전용 행사",
-    "country_multiple": "개최국이 여럿",
-    "country_undetermined": "개최국 미정",
-    "korean_place_rule_off": "한글 장소를 한국으로 보는 규칙이 꺼져 있음",
-    "classification_direct_evidence_missing": "국내·국제 성격을 밝힌 인용이 없음",
-    "classification_ambiguous": "국내·국제 구분이 분명하지 않음",
-    "research_unconfirmed": "조사가 확인하지 못함",
-    "confirmation_unconfirmed": "한쪽 조사만 값을 냈고 확인 조사도 확인하지 못함",
-    "confirmation_reconcile_disagree": "한쪽 조사만 값을 냈고 확인 조사의 값은 다름",
-    "confirmation_year_mismatch": "확인 조사를 거쳤지만 날짜의 연도가 행사연도와 맞는지 확인되지 않음",
-}
-
-
-def reason_text(rule: str) -> str:
-    if rule.startswith("confirmation_") and rule not in REASON_TEXT:
-        base = rule.removeprefix("confirmation_")
-        return "확인 조사 뒤에도 채택하지 않음: " + REASON_TEXT.get(base, base)
-    return REASON_TEXT.get(rule, rule)
-
-
-STATUS_TEXT = {
-    "verified": "같은 논문의 발표일·제목까지 확인됨",
-    "partial": "일부 항목만 확인됨",
-    "not_verified": "채택된 항목 없음",
-    "not_found": "1차 조사가 논문을 찾지 못함",
-    "blocked": "근거 접근이 막혀 확인하지 못함",
-    "failed": "조사를 끝내지 못함",
-}
 
 
 def _candidate(claim: dict) -> dict:
@@ -107,7 +61,10 @@ def _same(name: str, given: str, found: str) -> bool:
         # 행사명은 약칭(`IMAGCONF 2026`, `ICASSP 2026`)으로 넣는 일이 많다. 한쪽이 다른 쪽 안에 들어 있거나
         # 약칭이 정식 이름 머리글자와 맞으면 같은 행사명으로 본다.
         left, right = text_key(given), text_key(found)
-        return bool(left and right and (left in right or right in left)) or _acronym_of(given, found)
+        return (normalized(given) == normalized(found) or bool(left and right and (left in right or right in left))
+                or _acronym_of(given, found))
+    if name in TITLE_FIELDS:
+        return same_title(given, found)
     return normalized(given) == normalized(found)
 
 
@@ -133,6 +90,12 @@ def overall_status(verdict: dict, outcome: str) -> str:
     return "not_verified"
 
 
+def _with_status_text(result: dict) -> dict:
+    state = state_of(result)
+    result["status_text"] = f"{state.label}. {state.detail}"
+    return result
+
+
 def build_result(query: Query, *, bundle: dict, verdict: dict, run: dict, captures: list[dict],
                  warnings: list[str]) -> dict:
     fields = {}
@@ -146,7 +109,8 @@ def build_result(query: Query, *, bundle: dict, verdict: dict, run: dict, captur
             "status": "adopted" if entry.get("adopted") else "not_adopted",
             "value": entry.get("value", ""),
             "reason": "" if entry.get("adopted") else rule,
-            "reason_text": "" if entry.get("adopted") else reason_text(rule),
+            "reason_text": "" if entry.get("adopted") else reason_text(
+                rule, year=query.year, found=any(str(claim.get("value") or "").strip() for claim in claims)),
             "evidence": {**{key: (entry.get("evidence") or {}).get(key, "") for key in
                             ("url", "quote", "locator", "scope")},
                          "quote_verified": bool(entry.get("quote_verified"))} if entry.get("adopted") else {},
@@ -172,10 +136,10 @@ def build_result(query: Query, *, bundle: dict, verdict: dict, run: dict, captur
     status = overall_status(verdict, bundle.get("outcome", ""))
     proof = {"bundle": bundle, "verdict": verdict,
              "digest": fingerprint({"bundle": bundle, "verdict": verdict})}
-    return {
+    return _with_status_text({
         "schema_version": RESULT_SCHEMA,
         "status": status,
-        "status_text": STATUS_TEXT[status],
+        "status_text": "",
         "query": {"title": query.title, "venue": query.venue, "authors": list(query.authors),
                   "year": query.year, "year_source": query.year_source, "year_input": query.year_input},
         "summary": {
@@ -193,35 +157,46 @@ def build_result(query: Query, *, bundle: dict, verdict: dict, run: dict, captur
         "input_comparison": comparison,
         "input_differences": differences,
         "warnings": notes,
-        "captures": [{key: item.get(key) for key in ("url", "status", "kind", "final_url", "http_status",
-                                                     "quote_count", "blocked_reason", "error_type")}
+        "captures": [{key: item.get(key) for key in ("url", "status", "kind", "final_url", "http_status", "size",
+                                                     "seconds", "quote_count", "blocked_reason", "error_type")}
                      | {"verified_quote_count": len(item.get("verified_quotes") or [])} for item in captures],
         "run": run,
         "proof": proof,
-    }
+    })
 
 
 def failure_result(query: Query, *, reason: str, run: dict, warnings: list[str] | None = None,
                    partial: dict | None = None) -> dict:
     """판정까지 가지 못한 실행. 받은 1차 결과가 있으면 참고로 싣고 채택하지 않는다."""
-    return {
+    return _with_status_text({
         "schema_version": RESULT_SCHEMA,
         "status": "failed",
-        "status_text": STATUS_TEXT["failed"],
+        "status_text": "",
         "reason": reason,
         "query": {"title": query.title, "venue": query.venue, "authors": list(query.authors),
                   "year": query.year, "year_source": query.year_source, "year_input": query.year_input},
         "warnings": list(warnings or []),
         "partial": partial or {},
         "run": run,
-    }
+    })
+
+
+def _field_lines(view: FieldView) -> list[str]:
+    if view.confirmed:
+        first = view.quotes[0] if view.quotes else None
+        note = view.proof + (f": {first.why}" if first and first.why else "")
+        note += ", 한 번 더 확인해 일치" if view.by_confirmation else ""
+        return [f"  ✓ {view.label}: {view.value} ({note}) {first.url if first else ''}".rstrip()]
+    return [f"  · {view.label}: 확인 못 함 - {view.reason}"] + [
+        f"      {item.role}: {item.value} {item.quotes[0].url if item.quotes else ''}".rstrip()
+        for item in view.found if item.value]
 
 
 def render_text(result: dict) -> str:
     """터미널에 보일 한국어 요약."""
-    query = result.get("query") or {}
+    query, state = result.get("query") or {}, state_of(result)
     lines = [
-        f"상태: {result.get('status')} ({result.get('status_text', '')})",
+        f"상태: {result.get('status')} ({state.label}. {state.detail})",
         f"입력: {query.get('title', '')} / {query.get('venue', '')} / {', '.join(query.get('authors') or [])}"
         + (f" / {query.get('year')}" if query.get("year") else ""),
     ]
@@ -229,18 +204,9 @@ def render_text(result: dict) -> str:
         lines.append(f"사유: {result.get('reason', '')}")
     else:
         summary = result.get("summary") or {}
-        lines.append(f"판정 정책: {summary.get('policy')} · 같은 논문 합의: {'예' if summary.get('identity_agreed') else '아니오'}"
+        lines.append(f"판정 정책: {summary.get('policy')} · 같은 논문: {'확인' if summary.get('identity_agreed') else '확인 못 함'}"
                      f"{'(확인 조사)' if summary.get('identity_by_confirmation') else ''}"
-                     f" · 채택 {summary.get('adopted_count', 0)}/{len(FIELDS)}")
-        for name in FIELDS:
-            item = (result.get("fields") or {}).get(name) or {}
-            if item.get("status") == "adopted":
-                code = f" [{item[COUNTRY_CODE_KEY]}]" if item.get(COUNTRY_CODE_KEY) else ""
-                verified = "인용 확인" if (item.get("evidence") or {}).get("quote_verified") else "인용 미확인"
-                verified += ", 확인 조사로 채택" if item.get("adopted_by") == "confirmation" else ""
-                lines.append(f"  ✓ {item['label']}: {item['value']}{code} ({verified}) {item['evidence'].get('url', '')}")
-            else:
-                lines.append(f"  · {item.get('label', name)}: 미채택 - {item.get('reason_text', '')}")
-    for note in result.get("warnings") or []:
-        lines.append(f"주의: {note}")
-    return "\n".join(lines)
+                     f" · 확인한 항목 {confirmed_count(result)}/{len(FIELDS)}")
+        for view in field_views(result):
+            lines += _field_lines(view)
+    return "\n".join([*lines, *(f"주의: {note}" for note in notices(result, window=False))])

@@ -8,6 +8,8 @@
 - CPF_FAKE_SCENARIO: 장면 파일 경로
 - CPF_FAKE_HOME: 가짜 Aside 홈(세션 폴더가 여기에 생긴다)
 - CPF_FAKE_LOG: 받은 명령을 한 줄씩 남길 파일
+
+화면·파일 항목의 `sleep`은 다시 열기에 걸리는 시간(초)이다.
 """
 
 from __future__ import annotations
@@ -63,6 +65,7 @@ def repl(args: list[str]) -> int:
         if page is None:
             print(json.dumps({"marker": marker, "status": "navigation_failed"}))
             return 0
+        time.sleep(float(page.get("sleep", 0)))
         reply = {"marker": marker, "status": "ok", "final_url": page.get("final_url", url),
                  "title": page.get("title", ""), "http_status": page.get("http_status", 200),
                  "challenge": page.get("challenge", {"seen": False, "clicked": "", "resolved": True}),
@@ -78,6 +81,7 @@ def repl(args: list[str]) -> int:
         if "credentials: 'omit'" not in script:
             print(json.dumps({"marker": marker, "status": "cookie_rule_missing"}))
             return 0
+        time.sleep(float(item.get("sleep", 0)))
         reply = {"marker": marker, "status": "ok", "final_url": item.get("final_url", url),
                  "http_status": item.get("http_status", 200), "content_type": item.get("content_type", ""),
                  "file_b64": item["b64"]}
@@ -212,6 +216,7 @@ def exec_session(args: list[str]) -> int:
     if plan.get("no_session"):
         print(" • Error " + plan.get("stdout_error", "failed to start session"))
         return 0
+    time.sleep(float(plan.get("session_delay", 0)))  # 세션 번호가 늦게 나오는 때
     sys.stderr.write(f"created new session: {session_id}\n")
     sys.stderr.flush()
     if model in (data.get("unavailable_models") or []):
@@ -261,7 +266,7 @@ def exec_session(args: list[str]) -> int:
     if result is not None and path:
         target = folder / path.group(1)[2:]
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(json.dumps(_fill(result, values), ensure_ascii=False), encoding="utf-8")
+        target.write_text(json.dumps(_fill(result, values)), encoding="utf-8")
     final_text = plan.get("final_text", f"RESEARCH_DONE {run_id}")
     if "final_text_next" in plan:
         # 이 역할의 두 번째 세션부터는 다른 답을 낸다.
@@ -302,7 +307,13 @@ def main() -> int:
     if args[:1] == ["exec"]:
         return exec_session(args)
     if args[:2] == ["session", "stop"]:
-        (Path(os.environ["CPF_FAKE_HOME"]) / f"stop-{args[-1]}").write_text("stop", encoding="utf-8")
+        flag = Path(os.environ["CPF_FAKE_HOME"]) / f"stop-{args[-1]}"
+        failed = len(list(flag.parent.glob(f"{flag.name}-failed-*")))
+        if failed < int(data.get("stop_failures", 0)):  # 이 세션의 중지가 처음 몇 번 실패한다.
+            flag.with_name(f"{flag.name}-failed-{failed}").write_text("", encoding="utf-8")
+            print("Error: failed to stop session", file=sys.stderr)
+            return 1
+        flag.write_text("stop", encoding="utf-8")
         return 0
     if args[:2] == ["session", "inspect"]:
         return inspect(args)

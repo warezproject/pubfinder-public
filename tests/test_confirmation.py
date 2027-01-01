@@ -142,7 +142,7 @@ class VerdictTests(unittest.TestCase):
         self.assertEqual(result["fields"]["session"]["adopted_by"], "confirmation")
         self.assertEqual(result["fields"]["session"]["candidates"]["confirm"]["value"], "B2: Probing Methods")
         self.assertNotIn("confirm", result["fields"]["organizer"]["candidates"])
-        self.assertIn("확인 조사로 채택", render_text(result))
+        self.assertIn("한 번 더 확인해 일치", render_text(result))
         self.assertTrue(verify_result(result))
 
 

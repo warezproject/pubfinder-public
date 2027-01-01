@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import json
 
@@ -37,6 +38,14 @@ def claim(value: str, scope: str, evidence: list[dict], **extra) -> dict:
 
 def unknown(reason: str = "not found", **extra) -> dict:
     return {"status": "unknown", "value": "", "scope": "", "reason": reason, "evidence": [], **extra}
+
+
+def close_window(root) -> None:
+    """시험 창을 닫는다. 기다리던 일이 없어진 창에서 돌다가 오류 글을 내지 않게 먼저 지운다. 이미 닫혔으면 그대로 둔다."""
+    with contextlib.suppress(Exception):
+        for name in root.tk.splitlist(root.tk.call("after", "info")):
+            root.tk.call("after", "cancel", name)
+        root.destroy()
 
 
 def observations(*, session: str = "B2: Probing Methods", with_time: bool = True) -> dict:
@@ -107,6 +116,19 @@ def bundle(query: Query, primary_obs: dict, review_obs: dict, *, captures: dict 
                        review=review, captures=summary,
                        reconcile=parse_reconcile(reconcile) if reconcile is not None else None,
                        korean_place_as_korea=korean, excluded_domains=("arxiv.org",))
+
+
+def full_result(primary_obs: dict | None = None, review_obs: dict | None = None, *, query: Query | None = None,
+                warnings: tuple[str, ...] = (), run: dict | None = None, **options) -> dict:
+    """세션 없이 만든 조사 결과 한 건. 판정과 결과 꼴은 실제 조사와 같은 코드가 만든다. `options`는 `bundle`에 넘긴다."""
+    from pubfinder.output import build_result
+    from pubfinder.verdict import judge
+
+    query = query or make_test_query()
+    data = bundle(query, primary_obs or observations(), review_obs or observations(),
+                  **{"reconcile": agree_all(), **options})
+    return build_result(query, bundle=data, verdict=judge(data), run=run or {}, captures=data["captures"],
+                        warnings=list(warnings))
 
 
 def primary_file(query: Query, obs: dict, *, run_id: str = "run-1", outcome: str = "found", **extra) -> bytes:

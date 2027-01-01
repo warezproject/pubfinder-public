@@ -17,5 +17,6 @@ pubfinder*.log
 pubfinder.local.tmp
 # 조사 입력·결과 표(실제 논문명·저자가 들어간다). 시험 자료로 넣을 표는 git add -f로 넣는다.
 *.csv
+*.xlsx
 .env
 .claude/

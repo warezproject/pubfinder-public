@@ -21,7 +21,7 @@ from .aside.settings import AsideSettings, SettingsError
 from .config import load
 from .output import render_text
 from .query import QueryError, make_query
-from .runner import RunOptions, run_query
+from .runner import LEFT_RUNNING, RunOptions, run_query
 from .verdict import verify_result
 
 
@@ -30,7 +30,7 @@ def _aside_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--model", help="Aside 모델(provider/model). 기본값 없음")
     parser.add_argument("--effort", help="추론 강도(예: low, medium, high). 기본값 없음")
     parser.add_argument("--fallback-model", dest="fallback_model",
-                        help="공급자 잔액 부족으로 --model이 거절되면 그 세션을 다시 돌릴 모델(provider/model)")
+                        help="사용량 한도·잔액 부족·공급자 연결 문제로 --model이 거절되면 그 세션을 다시 돌릴 모델(provider/model)")
     parser.add_argument("--aside-executable", dest="executable", help="Aside CLI 실행 파일 경로")
     parser.add_argument("--account", help="Aside 계정(기본 u0)")
     parser.add_argument("--host", help="Aside 호스트(기본 local)")
@@ -69,8 +69,9 @@ def _search(args: argparse.Namespace) -> int:
     )
     try:
         result = run_query(query, settings, options)
-    except KeyboardInterrupt:
-        print("중단했습니다. 이 프로그램이 띄운 Aside 세션은 멈추게 했습니다.", file=sys.stderr)
+    except KeyboardInterrupt as stopped:
+        left = LEFT_RUNNING in stopped.args
+        print("중단했습니다.", LEFT_RUNNING if left else "이 프로그램이 띄운 Aside 세션은 멈추게 했습니다.", file=sys.stderr)
         return 1
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=1))
@@ -102,7 +103,11 @@ def _check(args: argparse.Namespace) -> int:
     except SettingsError as exc:
         print(f"설정 오류: {exc}", file=sys.stderr)
         return 2
-    report = check_aside(settings, with_exec=args.with_exec, out_dir=Path(args.out or "pubfinder-runs") / "check")
+    try:
+        report = check_aside(settings, with_exec=args.with_exec, out_dir=Path(args.out or "pubfinder-runs") / "check")
+    except KeyboardInterrupt:
+        print("점검을 중단했습니다.", file=sys.stderr)
+        return 1
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0 if report["ok"] else 1
 

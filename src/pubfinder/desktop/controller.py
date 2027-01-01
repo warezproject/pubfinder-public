@@ -9,14 +9,13 @@ from __future__ import annotations
 import os
 import re
 from pathlib import Path
-from typing import Callable
+from typing import Callable, Iterator
 
 from .. import __version__
 from ..query import make_query
+from .export import save
 from .jobs import Job, JobManager
-from .storage import SAMPLE_CSV, Store, export_csv, parse_batch_csv
-
-MAX_EXPORT = 1000
+from .storage import SAMPLE_CSV, Store, batch_csv, parse_batch_csv, recent_usage
 
 
 class BatchError(ValueError):
@@ -84,8 +83,11 @@ class Controller:
     def busy(self) -> bool:
         return self.jobs.busy()
 
-    def shutdown(self, timeout: float = 45.0) -> None:
-        """대기열을 멈추고, 진행 중이던 조사가 자기 Aside 세션을 멈추고 끝날 때까지 기다린다(세션 중지 제한 30초 + 여유)."""
+    def shutdown(self, timeout: float = 60.0) -> None:
+        """대기열을 멈추고, 진행 중이던 조사가 자기 Aside 세션을 멈추고 끝날 때까지 기다린다.
+
+        보통 몇 초면 끝난다. 길어야 세션 번호를 기다리는 10초, 세션 중지 30초, CLI 종료 10초쯤이다.
+        """
         self.jobs.stop()
         self.jobs.join(timeout)
 
@@ -94,21 +96,46 @@ class Controller:
     def results(self) -> list[dict]:
         return self.store.list_results()
 
+    def usage(self) -> dict:
+        """저장된 모델·추론 강도로 끝낸 최근 조사의 시간과 사용료(`recent_usage`)."""
+        settings = self.store.settings()
+        return recent_usage(self.store.list_results(), settings.model, settings.effort)
+
     def result(self, run_id: str) -> dict:
         return self.store.load_result(run_id)
 
     def export(self, run_ids: list[str], path: str | Path) -> int:
-        """고른 결과를 엑셀용 CSV(UTF-8 BOM)로 쓴다. 쓴 줄 수."""
-        results = [(run_id, self.store.load_result(run_id)) for run_id in list(run_ids)[:MAX_EXPORT]]
-        Path(path).write_text(export_csv(results), encoding="utf-8", newline="")
-        return len(results)
+        """고른 결과를 엑셀 파일(.xlsx)이나 엑셀용 CSV로 쓰고 쓴 건수를 돌려준다. 읽지 못한 결과는 뺀다."""
+        def results() -> Iterator[tuple[str, dict]]:
+            for run_id in run_ids:
+                try:
+                    yield run_id, self.store.load_result(run_id)
+                except (OSError, ValueError):
+                    continue
+
+        return save(path, results())
+
+    def leftover(self, job_id: str) -> list[dict]:
+        """여러 건 조사에서 결과를 얻지 못한 논문(끝내지 못함, 취소함, 조사 안 함)."""
+        job = self.jobs.get(job_id)
+        return [{"title": item.title, "venue": item.venue, "authors": item.authors, "year": item.year}
+                for item in (job.items if job else []) if item.state in {"failed", "cancelled", "skipped"}]
+
+    def save_leftover(self, job_id: str, path: str | Path) -> int:
+        """결과를 얻지 못한 논문만 담은 CSV. 여러 건 조사에서 그대로 다시 고를 수 있다."""
+        rows = self.leftover(job_id)
+        Path(path).write_text(batch_csv(rows), encoding="utf-8", newline="")
+        return len(rows)
 
     def save_sample_csv(self, path: str | Path) -> None:
         Path(path).write_text(SAMPLE_CSV, encoding="utf-8", newline="")
 
     def open_folder(self, run_id: str = "") -> Path:
-        """결과 폴더(실행 ID를 주면 그 실행 폴더)를 연다. 실행 ID가 틀리면 ValueError."""
+        """결과 폴더(실행 ID를 주면 그 실행 폴더)를 연다. 실행 ID가 틀리거나 그 폴더가 없으면 ValueError."""
         target = self.store.run_folder(run_id) if run_id else self.store.runs_dir
-        target.mkdir(parents=True, exist_ok=True)
+        if not run_id:
+            target.mkdir(parents=True, exist_ok=True)
+        elif not target.is_dir():
+            raise ValueError("결과 폴더가 없습니다. 지웠거나 옮겼습니다.")
         self.opener(target)
         return target

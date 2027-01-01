@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+from typing import Callable
 
 # 차단 화면에 흔한 문구. 본문이 짧을 때만 본다(제목에 CAPTCHA가 든 논문 페이지를 차단으로 보지 않게).
 _BLOCK_TEXT = re.compile(
@@ -50,8 +51,11 @@ def file_challenge(content: bytes) -> bool:
     return any(marker in head for marker in _FILE_CHALLENGE_MARKERS)
 
 
-def pdf_text(content: bytes) -> str:
-    """쪽 글을 form-feed로 잇는다. 글자 층이 없는 스캔 PDF는 빈 글이 된다(OCR은 하지 않는다)."""
+def pdf_text(content: bytes, *, stopped: Callable[[], bool] = lambda: False) -> str:
+    """쪽 글을 form-feed로 잇는다. 글자 층이 없는 스캔 PDF는 빈 글이 된다(OCR은 하지 않는다).
+
+    쪽마다 `stopped()`를 보고 참이면 그만둔다(ValueError). 취소한 뒤 큰 PDF를 끝까지 읽지 않게 한다.
+    """
     import logging
 
     from pypdf import PdfReader
@@ -60,6 +64,11 @@ def pdf_text(content: bytes) -> str:
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     try:
         reader = PdfReader(io.BytesIO(content))
-        return "\f".join((page.extract_text() or "") for page in reader.pages[:MAX_PDF_PAGES])
+        texts = []
+        for page in reader.pages[:MAX_PDF_PAGES]:
+            if stopped():
+                raise InterruptedError
+            texts.append(page.extract_text() or "")
+        return "\f".join(texts)
     except Exception as exc:  # noqa: BLE001 - 깨진 PDF는 형식과 무관하게 같은 사유로 남긴다.
         raise ValueError(f"pdf_parse_failed:{type(exc).__name__}") from exc

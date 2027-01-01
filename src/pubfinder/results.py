@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from .fields import COUNTRY_CODE_KEY, DATE_FIELDS, FIELDS
 from .prompts import CONFIRM_SCHEMA, PRIMARY_SCHEMA, REVIEW_SCHEMA
 from .sources import DEFAULT_EXCLUDED_DOMAINS, source_allowed
+from .textutil import mend
 
 OUTCOMES = {"found", "not_found", "needs_review", "blocked"}
 CLAIM_STATUSES = {"confirmed", "unknown", "conflict"}
@@ -61,7 +62,7 @@ def _load(raw: bytes) -> dict[str, Any]:
         raise ResultError("result_json_invalid") from exc
     if not isinstance(value, dict):
         raise ResultError("result_object_required")
-    return value
+    return mend(value)
 
 
 def check_claim(name: str, claim: object, excluded: Iterable[str]) -> dict:
@@ -123,6 +124,15 @@ def _observations(value: dict, excluded: Iterable[str], notes: list[str]) -> dic
     }
 
 
+def _blank_or_web(url: str) -> bool:
+    """비어 있거나 웹 주소인가. `http://[`처럼 읽다가 오류가 나는 글은 주소가 아닌 것으로 본다."""
+    try:
+        parts = urlsplit(url)
+        return not url or (parts.scheme in {"http", "https"} and bool(parts.hostname))
+    except ValueError:
+        return False
+
+
 def _trail(value: object, notes: list[str]) -> list[dict]:
     rows = value if isinstance(value, list) else []
     kept = []
@@ -131,9 +141,7 @@ def _trail(value: object, notes: list[str]) -> list[dict]:
             continue
         row = {key: str(item.get(key) or "")[:4000] for key in
                ("query", "url", "purpose", "result", "controls", "observation")}
-        url = urlsplit(row["url"]) if row["url"] else None
-        if ((not row["query"].strip() and not row["url"].strip())
-                or (url is not None and (url.scheme not in {"http", "https"} or not url.hostname))
+        if ((not row["query"].strip() and not row["url"].strip()) or not _blank_or_web(row["url"])
                 or row["purpose"] not in TRAIL_PURPOSES or row["result"] not in TRAIL_RESULTS):
             continue
         kept.append(row)

@@ -4,7 +4,7 @@
 [aside]
 model = "provider/model"   # 필수. 기본값 없음
 effort = "medium"          # 필수. 기본값 없음
-fallback_model = ""        # 공급자 잔액 부족으로 model이 거절되면 다시 돌릴 모델. 비우면 바꾸지 않는다
+fallback_model = ""        # 한도·잔액 부족·공급자 연결 문제로 model이 거절되면 다시 돌릴 모델. 비우면 바꾸지 않는다
 executable = ""            # 비우면 기본 설치 경로
 account = "u0"
 host = "local"

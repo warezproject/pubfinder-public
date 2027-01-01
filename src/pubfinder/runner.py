@@ -19,16 +19,18 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import shutil
 import threading
 import time
 import uuid
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import __version__
 from .aside import transcript
@@ -36,6 +38,7 @@ from .aside.capture import Capturer
 from .aside.client import AsideClient
 from .aside.settings import AsideSettings
 from .confirmation import confirmation_hints, confirmation_targets, has_targets, one_sided_composite
+from .files import replace_file
 from .output import build_result, failure_result
 from .prompts import (
     INSTRUCTIONS_FILE,
@@ -50,7 +53,6 @@ from .query import Query
 from .quotes import capture_summary
 from .reconcile import build_reconcile_prompt, first_json_object, parse_reconcile
 from .results import (
-    ResultError,
     evidence_urls,
     has_evidence,
     parse_confirmation_result,
@@ -64,7 +66,10 @@ RECONCILE_MIN_SECONDS = 30.0
 # 확인 조사에 줄 최소 시간과, 그 뒤의 다시 열기·대조에 남겨 둘 시간(초). 모자라면 확인 조사를 건너뛴다.
 CONFIRM_MIN_SECONDS = 120.0
 CONFIRM_RESERVE_SECONDS = 180.0
+LEFT_RUNNING = "Aside 세션을 멈추지 못했을 수 있습니다. Aside 앱에 남은 작업이 있으면 직접 멈추세요."
 RUN_ID = re.compile(r"\d{8}T\d{6}-[0-9a-f]{8}")
+# 조사가 남긴 결과 파일을 읽지 못했을 때의 오류. 모델이 쓴 글이라 정한 꼴(`ResultError`)에서 어떻게든 벗어날 수 있다.
+UNREADABLE = (OSError, ValueError, TypeError)
 
 
 @dataclass(frozen=True)
@@ -82,7 +87,23 @@ class RunOptions:
 
 def _write(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+    path.write_text(json.dumps(value, ensure_ascii=False, indent=1, default=str), encoding="utf-8", errors="replace")
+
+
+class _Halt:
+    """세션과 다시 열기를 멈추는 신호. 사용자가 켜는 취소 신호와, 안에서 난 오류로 켜는 신호를 함께 본다.
+
+    안에서 난 오류로 사용자의 취소 신호를 켜면, 그 신호를 함께 쓰는 여러 건 조사의 남은 논문까지 취소된다.
+    """
+
+    def __init__(self, cancel: threading.Event) -> None:
+        self._cancel, self._error = cancel, threading.Event()
+
+    def is_set(self) -> bool:
+        return self._cancel.is_set() or self._error.is_set()
+
+    def set(self) -> None:
+        self._error.set()
 
 
 class Run:
@@ -96,8 +117,10 @@ class Run:
         self.settings = settings
         self.options = options
         self.client = client or AsideClient(settings)
-        self.capturer = Capturer(self.client, resolve=resolve)
+        # 사용자가 켜는 취소 신호. 이 클래스는 읽기만 하고, 안에서 멈출 때는 `halt`를 켠다.
         self.cancel = cancel or threading.Event()
+        self.halt = _Halt(self.cancel)
+        self.capturer = Capturer(self.client, resolve=resolve, cancel=self.halt)
         self.run_id = f"{time.strftime('%Y%m%dT%H%M%S')}-{uuid.uuid4().hex[:8]}"
         self.review_run_id = str(uuid.uuid4())
         self.dir = Path(options.out_dir) / self.run_id
@@ -107,6 +130,8 @@ class Run:
         self.sessions: dict[str, str] = {}
         self.records: dict[str, dict] = {}
         self.warnings: list[str] = []
+        # 단계마다 걸린 시간(초). 결과의 run.stages에 남긴다.
+        self.stages: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def progress(self, stage: str) -> None:
@@ -115,6 +140,14 @@ class Run:
                 self._progress_callback(stage)
             except Exception:  # noqa: BLE001 - 진행 표시 오류가 조사를 멈추지 않게 한다.
                 pass
+
+    @contextmanager
+    def _stage(self, name: str) -> Iterator[None]:
+        began = self.clock()
+        try:
+            yield
+        finally:
+            self.stages[name] = round(self.stages.get(name, 0.0) + self.clock() - began, 1)
 
     # 세션 -----------------------------------------------------------------------------------------------------
 
@@ -168,7 +201,7 @@ class Run:
         """세션 하나를 돌리고 기록·결과 파일을 모은다. 대조 세션은 결과 파일 없이 마지막 답으로 끝난다."""
         exec_dir = self.dir / f"exec-{role}"
         timeout = min(timeout, self.remaining())
-        if timeout <= 0 or self.cancel.is_set():
+        if timeout <= 0 or self.halt.is_set():
             record = {"termination": "deadline" if timeout <= 0 else "cancelled", "session_id": ""}
             collected = {"transcript": transcript.summarize(None), "result_file": ""}
         else:
@@ -180,7 +213,7 @@ class Run:
             to_send, instructions = self._to_send(role, exec_dir, prompt, from_file)
             try:
                 record, collected = self.client.run_session(to_send, exec_dir, self.result_relpath(role),
-                                                            timeout=timeout, on_session=remember, cancel=self.cancel)
+                                                            timeout=timeout, on_session=remember, cancel=self.halt)
             finally:
                 self._remove_instructions(instructions)
         summary = collected.get("transcript") or {}
@@ -195,7 +228,7 @@ class Run:
             self.records[role] = {
                 "model": record.get("model", self.settings.model), "fallback_from": record.get("fallback_from"),
                 "session_id": record.get("session_id", ""), "termination": record.get("termination"),
-                "exit_code": record.get("exit_code"), "elapsed_seconds": record.get("elapsed_seconds"),
+                "error_type": record.get("error_type", ""), "exit_code": record.get("exit_code"), "elapsed_seconds": record.get("elapsed_seconds"),
                 "failure": outcome["failure"], "result_source": outcome["result_source"],
                 "models": summary.get("models"), "providers": summary.get("providers"),
                 "model_verification": summary.get("model_verification"), "usage": summary.get("usage"),
@@ -203,6 +236,8 @@ class Run:
                 "errors": summary.get("errors"), "error_kind": summary.get("error_kind"),
                 "tool_calls": len(summary.get("tool_calls") or []),
             }
+            if record.get("left_running") and LEFT_RUNNING not in self.warnings:
+                self.warnings.append(LEFT_RUNNING)
         _write(exec_dir / "record.json", record)
         return outcome
 
@@ -213,10 +248,16 @@ class Run:
             futures = {role: pool.submit(self._session, role, prompt, timeout=timeout, expect_result=expect_result,
                                          from_file=from_file)
                        for role, prompt in steps}
+            pending = set(futures.values())
+            while pending:
+                # 짧게 끊어 기다린다. 끝까지 한 번에 기다리면 Windows에서 Ctrl+C를 세션이 끝난 뒤에야 듣는다.
+                done, pending = wait(pending, timeout=0.5, return_when=FIRST_COMPLETED)
+                if any(future.result()["role"] == "primary" and future.result()["failure"] for future in done):
+                    self.halt.set()  # 1차 조사를 못 쓰면 2차 조사의 결과도 쓸 곳이 없다. 사용료가 더 들지 않게 멈춘다.
             return {role: future.result() for role, future in futures.items()}
         except BaseException:
             # Ctrl+C 등. 세션 감독 쪽이 1초 안에 보고 자기 세션을 멈추게 한 뒤 끝나기를 기다린다.
-            self.cancel.set()
+            self.halt.set()
             raise
         finally:
             pool.shutdown(wait=True)
@@ -240,14 +281,38 @@ class Run:
             # 대체 모델로 바꿨으면 {"from", "to", "reason", "message"}. 세션마다 쓴 모델은 sessions.<역할>.model.
             "model_fallback": self.client.fallback,
             "effort": self.settings.effort, "account": self.settings.account, "host": self.settings.host,
-            "elapsed_seconds": round(self.clock() - self.started, 3), "sessions": dict(self.records),
+            "elapsed_seconds": round(self.clock() - self.started, 3), "stages": dict(self.stages),
+            "sessions": dict(self.records),
             "settings": {"korean_place_as_korea": self.options.korean_place_as_korea,
                          "excluded_domains": list(self.options.excluded_domains),
                          "run_deadline": self.options.run_deadline, "confirmation": self.options.confirmation},
         }
 
     def _finish(self, result: dict) -> dict:
-        _write(self.dir / "result.json", result)
+        # 다 쓴 뒤에 이름을 바꿔, 목록을 읽는 쪽이 쓰다 만 파일을 보지 않게 한다.
+        path = self.dir / "result.json"
+        temporary = path.with_suffix(".tmp")
+        _write(temporary, result)
+        try:
+            replace_file(temporary, path)
+        except PermissionError:
+            # 다른 프로그램이 새 파일을 계속 열고 있다. 끝낸 조사를 잃지 않게 제자리에 바로 쓴다.
+            _write(path, result)
+            with contextlib.suppress(OSError):
+                temporary.unlink()
+        self._cleanup_account_artifacts()
+        return result
+
+    def abandon(self, reason: str) -> dict:
+        """실행이 스스로 끝맺지 못했을 때(뜻밖의 오류, 프로그램을 닫음) 끝내지 못했다는 결과를 남긴다. 이미 쓴 결과는 그대로 둔다."""
+        result = failure_result(self.query, reason="cancelled" if self.cancel.is_set() else reason, run=self._run_info(),
+                                warnings=self.warnings)
+        try:
+            self.dir.mkdir(parents=True, exist_ok=True)
+            with (self.dir / "result.json").open("x", encoding="utf-8", errors="replace") as file:
+                json.dump(result, file, ensure_ascii=False, indent=1, default=str)
+        except OSError:
+            pass
         self._cleanup_account_artifacts()
         return result
 
@@ -275,6 +340,9 @@ class Run:
                 self.warnings.append(note)
 
     def _fail(self, reason: str, preflight: dict | None = None, partial: dict | None = None) -> dict:
+        if self.cancel.is_set():
+            # 취소하면 세션이 덜 끝난 채 멈춰 시간 초과와 같은 사유가 된다. 사용자가 멈춘 것으로 적는다.
+            reason = "cancelled"
         self._note_fallback()
         return self._finish(failure_result(self.query, reason=reason, run=self._run_info(preflight),
                                            warnings=self.warnings, partial=partial))
@@ -283,7 +351,7 @@ class Run:
         try:
             return self._execute()
         except BaseException:
-            self.cancel.set()
+            self.halt.set()
             self.stop_all()
             raise
 
@@ -293,15 +361,16 @@ class Run:
         options = self.options
         _write(self.dir / "request.json", {"query": source, "input_fingerprint": fingerprint,
                                            "review_run_id": self.review_run_id, **self._run_info()})
-        self.progress("Aside 준비 확인 중")
-        preflight = self.client.preflight()
-        _write(self.dir / "preflight.json", preflight)
-        if preflight.get("status") != "ready":
-            return self._fail(f"aside_unavailable:{preflight.get('reason', '')}", preflight)
-        if not self.settings.profile:
-            profile = self.client.discover_profile()
-            if profile:
-                self.client.settings = self.settings = _replace(self.settings, profile=profile)
+        self.progress("앞에서 취소한 조사를 마무리하는 중" if self.client.finishing() else "Aside 준비 확인 중")
+        with self._stage("prepare"):
+            preflight = self.client.preflight(self.halt)
+            _write(self.dir / "preflight.json", preflight)
+            if preflight.get("status") != "ready":
+                return self._fail(f"aside_unavailable:{preflight.get('reason', '')}", preflight)
+            if not self.settings.profile:
+                profile = self.client.discover_profile(self.halt)
+                if profile:
+                    self.client.settings = self.settings = _replace(self.settings, profile=profile)
         common = {"korean_place_as_korea": options.korean_place_as_korea,
                   "excluded_domains": options.excluded_domains}
         primary_prompt = build_primary_prompt(source, fingerprint, run_id=self.run_id,
@@ -311,16 +380,17 @@ class Run:
             return build_review_prompt(source, self.review_run_id, run_id=self.run_id,
                                        result_path="./" + self.result_relpath(role), **common)
 
-        self.progress("1차·2차 조사 중(보통 1~4분)")
-        outcomes = self._sessions([("primary", primary_prompt), ("review", review_prompt("review"))],
-                                  self.settings.research_timeout, from_file=True)
+        self.progress("1차·2차 조사 중")
+        with self._stage("research"):
+            outcomes = self._sessions([("primary", primary_prompt), ("review", review_prompt("review"))],
+                                      self.settings.research_timeout, from_file=True)
         first = outcomes["primary"]
         if first["failure"]:
             return self._fail(f"primary:{first['failure']}", preflight)
         try:
             primary = parse_primary_result(Path(first["result_file"]).read_bytes(), run_id=self.run_id,
                                            input_fingerprint=fingerprint, excluded=options.excluded_domains)
-        except (OSError, ResultError) as exc:
+        except UNREADABLE as exc:
             return self._fail(f"primary:invalid_result:{exc}", preflight)
         self.warnings += [f"1차 결과: {note}" for note in primary["notes"]]
         second = outcomes["review"]
@@ -332,23 +402,34 @@ class Run:
                                 session_id=self.sessions.get("primary", ""))
         review_report = report("review", review["observations"], run_id=self.run_id,
                                session_id=self.sessions.get(review_role, ""), review_run_id=self.review_run_id)
-        confirmation, confirm_note = self._confirm(source, primary["outcome"], primary_report, review_report)
+        with self._stage("confirm"):
+            confirmation, confirm_note = self._confirm(source, primary["outcome"], primary_report, review_report)
         if self.cancel.is_set():
-            return self._fail("confirm:incomplete", preflight, partial={"primary": primary})
+            return self._fail("cancelled", preflight, partial={"primary": primary})
         reports = [primary_report, review_report, *([confirmation["report"]] if confirmation else [])]
         urls = _capture_order(reports, confirmation)
         self.progress(f"근거 주소 {min(len(urls), 20)}개 다시 여는 중")
-        captures = self.capturer.capture_all(urls, deadline=self.deadline, clock=self.clock)
+        with self._stage("reopen"):
+            captures = self.capturer.capture_all(urls, deadline=self.deadline, clock=self.clock)
+        if self.cancel.is_set():
+            return self._fail("cancelled", preflight, partial={"primary": primary})
         summary = capture_summary(reports, captures)
         self._save_captures(captures, summary)
         self.progress("두 조사 대조 중")
-        decisions, reconcile_status = self._reconcile(source, primary["outcome"], primary_report, review_report)
+        with self._stage("reconcile"):
+            decisions, reconcile_status = self._reconcile(source, primary["outcome"], primary_report, review_report)
+        if self.cancel.is_set() and (decisions is None or confirmation):
+            # 대조를 끝내지 못하면 글자가 같은 값만 남아 덜 찾은 결과가 된다. 그런 결과를 남기지 않는다.
+            return self._fail("cancelled", preflight, partial={"primary": primary})
         if confirmation and decisions is not None:
             self.progress("확인 조사 대조 중")
             composite = one_sided_composite(primary_report, review_report, confirmation["targets"],
                                             year=str(source.get("year") or ""))
-            confirmation["reconcile"], confirm_note["reconcile_status"] = self._reconcile(
-                source, primary["outcome"], composite, confirmation["report"], role="reconcile-confirm")
+            with self._stage("reconcile_confirm"):
+                confirmation["reconcile"], confirm_note["reconcile_status"] = self._reconcile(
+                    source, primary["outcome"], composite, confirmation["report"], role="reconcile-confirm")
+            if self.cancel.is_set() and confirmation["reconcile"] is None:
+                return self._fail("cancelled", preflight, partial={"primary": primary})
             if confirmation["reconcile"] is None:
                 self.warnings.append("확인 조사의 대조 답을 쓰지 못해 한쪽만 찾은 항목은 채택하지 않았습니다"
                                      f"({confirm_note['reconcile_status']}).")
@@ -378,7 +459,7 @@ class Run:
                 review = parse_review_result(Path(second["result_file"]).read_bytes(), run_id=self.run_id,
                                              review_run_id=self.review_run_id,
                                              excluded=self.options.excluded_domains)
-            except (OSError, ResultError) as exc:
+            except UNREADABLE as exc:
                 retry["status"] = f"invalid_result:{exc}"
                 return None, "review", retry
         else:
@@ -388,16 +469,17 @@ class Run:
             return review, "review", retry
         # 원문을 하나도 열지 않고 끝난 확인은 1차가 확인한 값까지 막는다. 한 번만 다시 확인한다.
         retry = {"reason": "review_without_evidence"}
-        self.progress("2차 조사가 근거를 남기지 않아 다시 조사 중")
-        outcome = self._sessions([("review-retry", review_prompt("review-retry"))],
-                                 self.settings.research_timeout, from_file=True)["review-retry"]
+        self.progress("2차 조사를 다시 하는 중")
+        with self._stage("review_retry"):
+            outcome = self._sessions([("review-retry", review_prompt("review-retry"))],
+                                     self.settings.research_timeout, from_file=True)["review-retry"]
         if outcome["failure"]:
             retry["status"] = outcome["failure"]
             return review, "review", retry
         try:
             retried = parse_review_result(Path(outcome["result_file"]).read_bytes(), run_id=self.run_id,
                                           review_run_id=self.review_run_id, excluded=self.options.excluded_domains)
-        except (OSError, ResultError) as exc:
+        except UNREADABLE as exc:
             retry["status"] = f"invalid_result:{exc}"
             return review, "review", retry
         retry.update(status="completed", has_evidence=has_evidence(retried["observations"]))
@@ -418,7 +500,7 @@ class Run:
             pass
         elif outcome == "not_found":
             note["status"] = "skipped_not_found"
-        elif self.cancel.is_set():
+        elif self.halt.is_set():
             note["status"] = "cancelled"
         elif timeout < min(CONFIRM_MIN_SECONDS, self.settings.research_timeout):
             note["status"] = "skipped_deadline"
@@ -438,7 +520,7 @@ class Run:
                     parsed = parse_confirmation_result(
                         Path(done["result_file"]).read_bytes(), run_id=self.run_id,
                         confirmation_run_id=confirmation_run_id, excluded=self.options.excluded_domains)
-                except (OSError, ResultError) as exc:
+                except UNREADABLE as exc:
                     note["status"] = f"invalid_result:{exc}"
                 else:
                     note["status"] = "completed"
@@ -447,7 +529,8 @@ class Run:
                             "report": report("confirm", parsed["observations"], run_id=self.run_id,
                                              session_id=self.sessions.get("confirm", "")),
                             "reconcile": None}, note
-            self.warnings.append(f"확인 조사를 끝내지 못해 한쪽만 찾은 항목은 채택하지 않았습니다({note['status']}).")
+            if not self.cancel.is_set():  # 취소한 결과에는 확인한 값이 없다.
+                self.warnings.append(f"확인 조사를 끝내지 못해 한쪽만 찾은 항목은 채택하지 않았습니다({note['status']}).")
         return None, note
 
     def _reconcile(self, source: dict, outcome: str, primary_report: dict, review_report: dict,
@@ -469,9 +552,9 @@ class Run:
         if status.startswith("invalid:"):
             record["final_text"] = text[:4000]
             timeout = min(self.settings.reconcile_timeout, self.remaining())
-            if timeout >= RECONCILE_MIN_SECONDS and not self.cancel.is_set():
+            if timeout >= RECONCILE_MIN_SECONDS and not self.halt.is_set():
                 # 형식만 틀린 답은 같은 지시로 한 번 더 받는다. 또 틀리면 처음 사유로 문자열 일치 정책에 넘긴다.
-                self.progress("대조 답의 형식이 맞지 않아 다시 대조 중")
+                self.progress("두 조사를 다시 대조 중")
                 record["first_failure"] = status
                 decisions, retry_status, text = self._reconcile_once(f"{role}-retry", prompt, timeout)
                 record["retry_status"] = retry_status
@@ -524,4 +607,9 @@ def _replace(settings: AsideSettings, **changes: Any) -> AsideSettings:
 
 def run_query(query: Query, settings: AsideSettings, options: RunOptions | None = None, **kwargs: Any) -> dict:
     """한 건 실행. 결과 JSON(dict)을 돌려주고 `out_dir/<run_id>/result.json`에도 남긴다."""
-    return Run(query, settings.check(), options or RunOptions(), **kwargs).execute()
+    run = Run(query, settings.check(), options or RunOptions(), **kwargs)
+    try:
+        return run.execute()
+    except KeyboardInterrupt:
+        run.abandon("cancelled")
+        raise KeyboardInterrupt(*run.warnings) from None  # 세션을 멈추지 못했다는 주의를 부르는 쪽에 알린다.

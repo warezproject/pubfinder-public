@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
+from ..textutil import mend
 from . import transcript
 from .settings import AsideSettings
 
@@ -52,12 +53,61 @@ _DAEMON_VERSION_SCRIPT = (
 DAEMON_PORT = 21420
 # 회복을 기다리다 실패하면 이 시간 동안은 근거 주소마다 다시 기다리지 않는다.
 STUCK_RETRY_SECONDS = 120.0
+# 세션이 끝났는지 보는 간격(초).
+POLL_SECONDS = 1.0
+# 세션 번호가 나오기 전에 멈추면 이 시간까지 번호를 기다린다. 번호를 모르면 세션을 멈추지 못해 사용료가 계속 들 수 있다.
+SESSION_ID_WAIT_SECONDS = 10.0
+# 취소한 세션의 CLI가 스스로 끝나기를 기다리는 시간(초). 시간 초과일 때는 `stop_timeout`을 쓴다.
+CANCEL_EXIT_SECONDS = 5.0
+# 중지가 실패해 한 번 더 할 때 기다리는 시간(초). 창을 닫을 때 기다리는 시간 안에 끝나게 짧게 둔다.
+STOP_AGAIN_SECONDS = 5.0
 # 비밀값으로 보이는 환경 변수 이름. Aside CLI·앱에 물려주지 않는다.
 _SECRET_ENV_NAME = re.compile(r"(?:^|_)(?:PW|PWD|PASS|PASSWD|PASSWORD|SECRET|TOKEN|API_KEYS?|KEY)$", re.IGNORECASE)
 
 
 class AsideDaemonStuck(OSError):
     """데몬이 준비되지 않아 CLI를 부르지 않았다. 부르는 쪽은 실행 실패(OSError)와 같게 다룬다."""
+
+
+class AsideCancelled(OSError):
+    """취소돼 답을 기다리지 않는다. 부르는 쪽은 실행 실패(OSError)와 같게 다룬다."""
+
+
+# 취소한 뒤에도 뒤에서 끝나고 있는 일. 다음 조사는 이것이 끝난 뒤에 Aside를 쓴다.
+_leftovers: list[threading.Thread] = []
+
+
+def cancelled(cancel: Any) -> bool:
+    return cancel is not None and cancel.is_set()
+
+
+def interruptible(work: Callable[[], Any], cancel: Any = None) -> Any:
+    """`work()`의 답을 기다리되 취소되면 바로 AsideCancelled를 낸다. `cancel`이 없으면 그대로 부른다.
+
+    하던 일은 뒤에서 스스로 끝나게 둔다. 부른 Aside CLI를 죽이면 다시 열기 스크립트가 연 탭이 닫히지 않고 남는다.
+    """
+    if cancel is None:
+        return work()
+    if cancel.is_set():
+        raise AsideCancelled("cancelled")
+    answer: dict[str, Any] = {}
+
+    def run() -> None:
+        try:
+            answer["value"] = work()
+        except BaseException as exc:  # noqa: BLE001 - 기다리는 쪽에서 그대로 다시 낸다.
+            answer["error"] = exc
+
+    thread = threading.Thread(target=run, name="pubfinder-wait", daemon=True)
+    thread.start()
+    while thread.is_alive():
+        thread.join(0.1)
+        if cancel.is_set() and thread.is_alive():
+            _leftovers.append(thread)
+            raise AsideCancelled("cancelled")
+    if "error" in answer:
+        raise answer["error"]
+    return answer["value"]
 
 
 def child_environment() -> dict[str, str]:
@@ -156,14 +206,39 @@ class AsideClient:
 
     # 짧은 명령 -------------------------------------------------------------------------------------------------
 
-    def _run(self, args: list[str], timeout: float) -> Any:
-        # 판 읽기는 데몬에 닿지 않는다. 나머지는 데몬이 준비되지 않았으면 부르지 않는다.
-        if args != ["--version"] and self.daemon_stuck():
-            raise AsideDaemonStuck(transcript.DAEMON_UNRESPONSIVE)
-        # 창 없는 exe에서 부를 때 콘솔 창이 깜빡이지 않게 한다(Windows가 아니면 0).
-        return self._run_process(self.settings.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
-                                 text=True, encoding="utf-8", errors="replace", timeout=max(1.0, timeout),
-                                 env=child_environment(), shell=False, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    def _run(self, args: list[str], timeout: float, cancel: Any = None) -> Any:
+        def call() -> Any:
+            # 판 읽기는 데몬에 닿지 않는다. 나머지는 데몬이 준비되지 않았으면 부르지 않는다.
+            if args != ["--version"] and self.daemon_stuck():
+                raise AsideDaemonStuck(transcript.DAEMON_UNRESPONSIVE)
+            # 창 없는 exe에서 부를 때 콘솔 창이 깜빡이지 않게 한다(Windows가 아니면 0).
+            return self._run_process(self.settings.command(*args), stdin=subprocess.DEVNULL, capture_output=True,
+                                     text=True, encoding="utf-8", errors="replace", timeout=max(1.0, timeout),
+                                     env=child_environment(), shell=False, check=False,
+                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+        return interruptible(call, cancel)
+
+    def _pause(self, seconds: float, cancel: Any = None) -> None:
+        """`seconds`초 쉰다. 취소되면 0.5초 안에 돌아온다."""
+        if cancel is None:
+            self.sleep(seconds)
+            return
+        while seconds > 0 and not cancel.is_set():
+            step = min(0.5, seconds)
+            self.sleep(step)
+            seconds -= step
+
+    def finishing(self) -> bool:
+        """앞에서 취소한 조사의 다시 열기가 아직 뒤에서 끝나고 있는가."""
+        return any(thread.is_alive() for thread in _leftovers)
+
+    def _wait_leftovers(self, cancel: Any = None) -> None:
+        """앞에서 취소한 조사의 다시 열기가 아직 돌고 있으면 끝나기를 기다린다. Aside는 한 번에 한 건만 쓴다."""
+        deadline = time.monotonic() + float(self.settings.capture_timeout)
+        while self.finishing() and time.monotonic() < deadline and not cancelled(cancel):
+            time.sleep(0.2)
+        _leftovers[:] = [thread for thread in _leftovers if thread.is_alive()]
 
     def app_already_open(self) -> bool:
         """이 PC의 Aside 앱이 이미 켜져 있으면 참. 이때 앱을 또 실행하면 새 창이 열린다."""
@@ -175,7 +250,7 @@ class AsideClient:
         """앱은 켜져 있는데 데몬이 준비되지 않았으면 참. 앱이 꺼져 있으면 막지 않는다."""
         return self.app_already_open() and not _daemon_ready()
 
-    def wait_daemon(self, cancel: threading.Event | None = None) -> bool:
+    def wait_daemon(self, cancel: Any = None) -> bool:
         """데몬이 준비될 때까지 `autostart_wait`초까지 기다린다. CLI는 부르지 않는다. 준비되지 않으면 거짓."""
         if not self.daemon_stuck():
             return True
@@ -183,42 +258,43 @@ class AsideClient:
             return False
         deadline = self.clock() + float(self.settings.autostart_wait)
         while self.clock() < deadline:
-            if cancel is not None and cancel.is_set():
+            if cancelled(cancel):
                 return False
-            self.sleep(2.0)
+            self._pause(2.0, cancel)
             if not self.daemon_stuck():
                 return True
         self._stuck_until = self.clock() + STUCK_RETRY_SECONDS
         return False
 
-    def version(self) -> str:
+    def version(self, cancel: Any = None) -> str:
         try:
-            result = self._run(["--version"], self.settings.preflight_timeout)
+            result = self._run(["--version"], self.settings.preflight_timeout, cancel)
         except (OSError, subprocess.TimeoutExpired):
             return ""
         text = transcript.clean(result.stdout).strip()
         return text.splitlines()[0][:100] if result.returncode == 0 and text else ""
 
-    def daemon_version(self) -> str:
+    def daemon_version(self, cancel: Any = None) -> str:
         """이 PC에서 돌고 있는 Aside 데몬의 판. 읽지 못하면(다른 PC의 Aside, 시험용 가짜 CLI 포함) 빈 문자열."""
         if os.name != "nt" or self.settings.host != "local" or self.settings.launcher:
             return ""
         try:
-            result = self._run_process(
+            result = interruptible(lambda: self._run_process(
                 ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", _DAEMON_VERSION_SCRIPT],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                timeout=15, shell=False, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+                timeout=15, shell=False, check=False, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)), cancel)
         except (OSError, subprocess.TimeoutExpired):
             return ""
         text = transcript.clean(str(result.stdout or "")).strip()
         return text.splitlines()[0][:100] if result.returncode == 0 and text else ""
 
-    def discover_profile(self) -> str:
+    def discover_profile(self, cancel: Any = None) -> str:
         """연결된 브라우저 프로필이 정확히 하나일 때만 그 ID. 이름으로 추측하지 않는다."""
         if self.settings.profile:
             return self.settings.profile
         try:
-            reply = self._run(["host", "profiles", "--host", self.settings.host], self.settings.preflight_timeout)
+            reply = self._run(["host", "profiles", "--host", self.settings.host], self.settings.preflight_timeout,
+                              cancel)
         except (OSError, subprocess.TimeoutExpired):
             return ""
         ids = re.findall(r"^([a-f0-9-]{36})\s+.+\s+connected\s*$", transcript.clean(reply.stdout), re.MULTILINE)
@@ -236,15 +312,21 @@ class AsideClient:
             return False
         return True
 
-    def preflight(self) -> dict[str, Any]:
+    def preflight(self, cancel: Any = None) -> dict[str, Any]:
         """CLI·계정 로그인·브라우저 연결을 확인한다. 설정에서 켠 경우에만 꺼진 Aside 앱을 한 번 시작한다.
 
         이미 켜진 앱은 새로 시작하지 않고 연결만 기다린다. 데몬이 준비되지 않았으면 CLI를 부르지 않고 회복을 기다린다.
+        기다리는 동안 취소되면 사유가 `cancelled`다.
         """
+        self._wait_leftovers(cancel)
+        result = self._preflight(cancel)
+        return {**result, "status": "unavailable", "reason": "cancelled"} if cancelled(cancel) else result
+
+    def _preflight(self, cancel: Any) -> dict[str, Any]:
         settings = self.settings
         if not settings.launcher and not Path(settings.executable).is_file() and shutil.which(settings.executable) is None:
             return {"status": "unavailable", "reason": "aside_executable_missing"}
-        version = self.version()
+        version = self.version(cancel)
         if not version:
             return {"status": "unavailable", "reason": "aside_version_failed"}
         app_started = waiting = False
@@ -253,13 +335,13 @@ class AsideClient:
         while True:
             reason = ""
             before = self.clock()
-            if not self.wait_daemon():
+            if not self.wait_daemon(cancel):
                 return {"status": "unavailable", "reason": transcript.DAEMON_UNRESPONSIVE, "version": version,
                         "app_started": app_started}
             deadline += self.clock() - before
             try:
                 account = self._run(["account", "status", "--account", settings.account],
-                                    max(1.0, deadline - self.clock()))
+                                    max(1.0, deadline - self.clock()), cancel)
             except subprocess.TimeoutExpired:
                 reason = "aside_preflight_timeout"
             except AsideDaemonStuck:
@@ -274,9 +356,10 @@ class AsideClient:
                         for line in transcript.clean(account.stdout).splitlines()):
                     return {"status": "unavailable", "reason": "aside_account_not_signed_in", "version": version}
                 else:
-                    ready = self.repl(READY_SCRIPT, timeout=max(1.0, deadline - self.clock()), recover=False)
+                    ready = self.repl(READY_SCRIPT, timeout=max(1.0, deadline - self.clock()), recover=False,
+                                      cancel=cancel)
                     if _ready_reply(ready["stdout"]):
-                        daemon = self.daemon_version()
+                        daemon = self.daemon_version(cancel)
                         if daemon and major(daemon) != major(version):
                             # CLI 2.x와 1.x 데몬이면 탭은 열려도 조사 세션이 브라우저에 붙지 못한다(2026-12-07 관측).
                             return {"status": "unavailable", "version": version, "daemon_version": daemon,
@@ -284,7 +367,8 @@ class AsideClient:
                         return {"status": "ready", "version": version, "daemon_version": daemon,
                                 "account": settings.account, "host": settings.host, "app_started": app_started}
                     reason = ready["error"] or "aside_browser_unavailable"
-            give_up = self.clock() >= deadline if waiting else settings.host != "local" or not settings.autostart
+            give_up = cancelled(cancel) or (
+                self.clock() >= deadline if waiting else settings.host != "local" or not settings.autostart)
             if not give_up and not waiting:
                 if not self.app_already_open():
                     app_started = self._start_app()
@@ -295,19 +379,22 @@ class AsideClient:
                 if reason == "aside_not_running":
                     reason += ":Aside 브라우저를 켜고 다시 실행하세요"
                 return {"status": "unavailable", "reason": reason, "version": version, "app_started": app_started}
-            self.sleep(5.0)
+            self._pause(5.0, cancel)
 
     # REPL -----------------------------------------------------------------------------------------------------
 
-    def repl(self, script: str, *, timeout: float | None = None, recover: bool = True) -> dict[str, Any]:
+    def repl(self, script: str, *, timeout: float | None = None, recover: bool = True,
+             cancel: Any = None) -> dict[str, Any]:
         """`aside repl` 한 번. {"stdout", "returncode", "error"}. 앱이 꺼진 것으로 보이면 사전 확인 뒤 한 번 더 한다."""
         timeout = float(timeout or self.settings.capture_timeout)
         retried = False
-        if recover and not self.wait_daemon():
+        if recover and not self.wait_daemon(cancel):
             return {"stdout": "", "returncode": None, "error": transcript.DAEMON_UNRESPONSIVE}
         for attempt in range(2):
             try:
-                result = self._run(["repl", *self.settings.target_args(), script], timeout)
+                result = self._run(["repl", *self.settings.target_args(), script], timeout, cancel)
+            except AsideCancelled:
+                return {"stdout": "", "returncode": None, "error": "cancelled"}
             except subprocess.TimeoutExpired:
                 return {"stdout": "", "returncode": None, "error": "aside_repl_timeout"}
             except AsideDaemonStuck:
@@ -316,12 +403,12 @@ class AsideClient:
                 return {"stdout": "", "returncode": None, "error": "aside_repl_launch_failed"}
             if attempt == 0 and result.returncode != 0:
                 if recover and self.settings.autostart and _not_running(result):
-                    if self.preflight().get("status") == "ready":
+                    if self.preflight(cancel).get("status") == "ready":
                         continue
                 elif recover and not _not_running(result) and not _daemon_replied(result):
                     # 데몬이 스크립트를 받지 못했다(꼬리표 없음). 일시 실패로 보고 한 번만 더 한다.
                     retried = True
-                    self.sleep(NO_REPLY_RETRY_SECONDS)
+                    self._pause(NO_REPLY_RETRY_SECONDS, cancel)
                     continue
             break
         error = "" if result.returncode == 0 else ("aside_not_running" if _not_running(result) else "aside_repl_failed")
@@ -353,7 +440,7 @@ class AsideClient:
 
     def run_session(self, prompt: str, exec_dir: Path, result_relpath: str, *, timeout: float,
                     on_session: Callable[[str], None] | None = None,
-                    cancel: threading.Event | None = None) -> tuple[dict[str, Any], dict[str, Any]]:
+                    cancel: Any = None) -> tuple[dict[str, Any], dict[str, Any]]:
         """세션 하나를 돌리고 기록·결과 파일을 모은다(record, collected).
 
         공급자가 한도·잔액·연결 문제로 모델을 거절했고 설정에 대체 모델이 있으면, 남은 시간 안에서 대체 모델로 한 번 다시 돌린다.
@@ -364,7 +451,7 @@ class AsideClient:
         record = self.exec_session(prompt, exec_dir, timeout=timeout, on_session=on_session, cancel=cancel,
                                    model=model)
         collected = self.collect(record, exec_dir, result_relpath)
-        if cancel is not None and cancel.is_set():
+        if cancelled(cancel):
             return record, collected
         fallback = self._fallback_for(model, collected.get("transcript") or {})
         left = float(timeout) - (self.clock() - started)
@@ -380,7 +467,7 @@ class AsideClient:
 
     def exec_session(self, prompt: str, run_dir: Path, *, timeout: float,
                      on_session: Callable[[str], None] | None = None,
-                     cancel: threading.Event | None = None, model: str | None = None) -> dict[str, Any]:
+                     cancel: Any = None, model: str | None = None) -> dict[str, Any]:
         """`aside exec` 하나를 실행하고 세션 ID·종료 상태를 기록한다. 시간 초과·취소면 이 세션만 멈춘다."""
         run_dir = Path(run_dir)
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -408,10 +495,11 @@ class AsideClient:
         started = self.clock()
         deadline = started + max(1.0, float(timeout))
         record["launch_wait_seconds"] = round(self._wait_launch_turn(), 3)
-        if not self.wait_daemon(cancel):
-            cancelled = cancel is not None and cancel.is_set()
-            record.update(termination="cancelled" if cancelled else "launch_failed", ended_at=time.time(),
-                          error_type=transcript.DAEMON_UNRESPONSIVE)
+        ready = self.wait_daemon(cancel)
+        if not ready or cancelled(cancel):
+            # 기다리는 사이에 취소됐으면 세션을 띄우지 않는다.
+            record.update(termination="cancelled" if cancelled(cancel) else "launch_failed", ended_at=time.time(),
+                          error_type="" if ready else transcript.DAEMON_UNRESPONSIVE)
             return record
         stdout_path, stderr_path = run_dir / "stdout.txt", run_dir / "stderr.txt"
 
@@ -431,47 +519,63 @@ class AsideClient:
             except OSError as exc:
                 record.update(termination="launch_failed", error_type=type(exc).__name__, ended_at=time.time())
                 return record
-            reason = ""
+            reason, forced = "", False
             while True:
                 find_session()
                 code = process.poll()
                 if code is not None:
                     record["exit_code"] = code
                     break
-                if cancel is not None and cancel.is_set():
+                if cancelled(cancel):
                     reason = "cancelled"
                     break
                 if self.clock() >= deadline:
                     reason = "timeout"
                     break
-                self.sleep(1.0)
+                self._pause(POLL_SECONDS, cancel)
             if reason:
+                patience = self.clock() + SESSION_ID_WAIT_SECONDS
                 find_session()
+                while not record["session_id"] and process.poll() is None and self.clock() < patience:
+                    self.sleep(0.5)
+                    find_session()
                 if record["session_id"]:
                     record["stop"] = self.stop(record["session_id"])
+                grace = self.settings.stop_timeout
+                if reason == "cancelled":
+                    grace = min(grace, CANCEL_EXIT_SECONDS)
                 try:
-                    record["exit_code"] = process.wait(timeout=self.settings.stop_timeout)
+                    record["exit_code"] = process.wait(timeout=grace)
                 except subprocess.TimeoutExpired:
+                    forced = True
                     process.terminate()
                     try:
-                        record["exit_code"] = process.wait(timeout=self.settings.stop_timeout)
+                        record["exit_code"] = process.wait(timeout=grace)
                     except subprocess.TimeoutExpired:
                         process.kill()
                 record["termination"] = reason
             else:
                 record["termination"] = "normal" if record["exit_code"] == 0 else "error"
         find_session()
+        if reason and record["session_id"] and (record["stop"] or {}).get("status") != "stopped":
+            # 번호가 뒤늦게 나왔거나 중지가 실패했다. 세션이 혼자 계속 돌며 사용료를 쓰지 않게 한 번 더 멈춘다.
+            again = record["stop"] is not None
+            if again:
+                self.sleep(1.0)
+            record["stop"] = self.stop(record["session_id"], timeout=STOP_AGAIN_SECONDS if again else None)
+        if reason and (record["session_id"] or forced) and (record["stop"] or {}).get("status") != "stopped":
+            record["left_running"] = True
         record["ended_at"] = time.time()
         record["elapsed_seconds"] = round(self.clock() - started, 3)
         return record
 
-    def stop(self, session_id: str) -> dict[str, Any]:
+    def stop(self, session_id: str, timeout: float | None = None) -> dict[str, Any]:
         """이 프로그램이 띄운 세션 하나만 멈춘다."""
         if not SESSION_ID.fullmatch(session_id or ""):
             return {"status": "invalid_session_id"}
         try:
             result = self._run(["session", "stop", "--account", self.settings.account, session_id],
-                               self.settings.stop_timeout)
+                               timeout or self.settings.stop_timeout)
         except subprocess.TimeoutExpired:
             return {"status": "stop_timeout"}
         except OSError as exc:
@@ -568,7 +672,8 @@ class AsideClient:
         turns: list[dict[str, Any]] | None = None
         if messages is None and session_id:
             # Aside 2.x: 세션 기록 파일이 없다. 세션 상태와 턴 기록을 읽어 같은 꼴로 요약한다.
-            info = self.inspect(session_id)
+            # 취소한 세션은 상태를 묻지 않고(최대 `preflight_timeout`) 쓴 만큼만 계정 DB에서 읽는다.
+            info = self.inspect(session_id) if record.get("termination") != "cancelled" else None
             turns = self.turns(session_id)
             if info is not None:
                 session = info.get("session") or {}
@@ -576,7 +681,7 @@ class AsideClient:
                                                           "permissionMode", "createdAt", "updatedAt")}
                 (destination / "session.json").write_text(
                     json.dumps({"session": kept, "answer": info.get("answer"), "error": info.get("error"),
-                                "turns": turns}, ensure_ascii=False, indent=1), encoding="utf-8")
+                                "turns": turns}, ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
         target = destination / "result.json"
         candidates = ([("session_folder", folder / result_relpath)] if folder is not None else []) + [
             ("account_folder", self.settings.account_directory() / result_relpath)]
@@ -598,9 +703,9 @@ class AsideClient:
         if record.get("termination") in {"normal", "error"} and not collected["result_file"]:
             summary = transcript.adopt_exec_errors(summary, transcript.read_text(exec_dir / "stdout.txt"),
                                                    transcript.read_text(exec_dir / "stderr.txt"))
-        collected["transcript"] = summary
+        collected["transcript"] = summary = mend(summary)
         (destination / "collect.json").write_text(
             json.dumps({k: v for k, v in collected.items() if k != "transcript"}
                        | {"transcript": {k: v for k, v in summary.items() if k != "final_text"}},
-                       ensure_ascii=False, indent=1), encoding="utf-8")
+                       ensure_ascii=False, indent=1), encoding="utf-8", errors="replace")
         return collected

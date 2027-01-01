@@ -12,9 +12,10 @@ from pathlib import Path
 from pubfinder.app import single_instance
 from pubfinder.aside.settings import SettingsError
 from pubfinder.desktop.controller import BatchError, Controller, split_authors
+from pubfinder.desktop.export import csv_rows
 from pubfinder.desktop.jobs import JobManager
 from pubfinder.desktop.labels import hint_for, run_time
-from pubfinder.desktop.storage import Store, export_csv, parse_batch_csv
+from pubfinder.desktop.storage import Store, parse_batch_csv
 from pubfinder.query import QueryError
 from tests import helpers as h
 from tests.fakes import scenes
@@ -184,6 +185,10 @@ class FlowTests(unittest.TestCase):
                 controller.open_folder("..\\..\\Windows")
             controller.open_folder()
             self.assertEqual(opened, [store.runs_dir])
+            # 지운 결과의 폴더를 빈 채로 다시 만들지 않는다.
+            with self.assertRaisesRegex(ValueError, "결과 폴더가 없습니다"):
+                controller.open_folder("20270101T101010-0000000a")
+            self.assertEqual((list(store.runs_dir.iterdir()), len(opened)), ([], 1))
 
     def test_sample_csv(self):
         with running(scenes.default_scene()) as (controller, store, _, __):
@@ -204,15 +209,34 @@ class StorageTests(unittest.TestCase):
         rows, errors = parse_batch_csv("title,venue,authors,year\nT,V,A,26\n")
         self.assertEqual(rows, [])
         self.assertIn("2번째 줄", errors[0])
+        # 엑셀 파일을 그대로 고른 때와, 따옴표가 닫히지 않은 아주 긴 칸.
+        for text, hint in (("PK\x03\x04\x14\x00", "엑셀 파일은 바로 읽지 못합니다"), ('title\n"' + "가" * 200_000, "CSV의 꼴이 맞지 않습니다")):
+            rows, errors = parse_batch_csv(text)
+            self.assertEqual(rows, [])
+            self.assertIn(hint, errors[0])
+        # 쉼표로 나누지 않은 파일. 칸 이름은 맞으니 파일의 형식을 보라고 알린다.
+        rows, errors = parse_batch_csv("논문명;학술대회명;저자;연도\nT;V;A;2026\n")
+        self.assertEqual(rows, [])
+        self.assertIn("'CSV UTF-8' 형식으로 저장한 파일인지", errors[0])
+
+    def test_unclosed_quote_does_not_swallow_the_next_papers(self):
+        head, line = "title,venue,authors,year\n", 'T{},V 2026,"A; B",2026\n'
+        broken = head + line.format(1) + 'T2,V 2026,"C; D,2026\n' + "".join(map(line.format, range(3, 9)))
+        self.assertEqual(parse_batch_csv(broken), ([], ['3번째 줄의 따옴표(")가 맞지 않습니다. 고친 뒤 다시 고르세요']))
+        # 줄바꿈이 든 칸과 글 속의 따옴표는 그대로 읽는다.
+        for title, written in (("두 줄\n제목", '"두 줄\n제목"'), ("주의가 필요한 연구", '"주의"가 필요한 연구'), ('"주의" 연구', '"""주의"" 연구"')):
+            rows, errors = parse_batch_csv(f"{head}{written},V 2026,A,2026\n{line.format(2)}")
+            self.assertEqual(([row["title"] for row in rows], errors), ([title, "T2"], []))
 
     def test_export_leaves_unadopted_blank(self):
         result = {"status": "partial", "status_text": "일부", "query": {"title": "T", "venue": "V", "authors": ["A"]},
                   "fields": {"presentation_date": {"status": "not_adopted", "value": ""},
                              "venue_name": {"status": "adopted", "value": "Venue 2026"}},
                   "summary": {"adopted_count": 1}, "warnings": ["주의 하나"]}
-        lines = export_csv([("20261115T101500-1a2b3c4d", result)]).splitlines()
-        self.assertIn("Venue 2026", lines[1])
-        self.assertIn("주의 하나", lines[1])
+        header, row = csv_rows([("20261115T101500-1a2b3c4d", result)])
+        cells = dict(zip(header, row, strict=True))
+        self.assertEqual((cells["행사명"], cells["발표일"], cells["확인한 항목 수"]), ("Venue 2026", "", 1))
+        self.assertIn("주의 하나", cells["직접 볼 것"])
 
     def test_save_keeps_other_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -316,10 +340,7 @@ class WindowTests(unittest.TestCase):
         self.root.withdraw()
 
     def tearDown(self):
-        try:
-            self.root.destroy()
-        except Exception:  # noqa: BLE001 - 이미 닫혔으면 그대로 둔다.
-            pass
+        h.close_window(self.root)
 
     def test_table_columns_follow_display_scaling(self):
         # 150% 배율에서 결과 표의 '미채택'·'저자(원문 순서)'가 잘렸다(0.2.0). 칸 폭에 화면 배율을 곱한다.
@@ -327,9 +348,11 @@ class WindowTests(unittest.TestCase):
 
         from pubfinder.desktop.window import set_columns
 
+        before = self.root.tk.call("tk", "scaling")  # 창을 닫아도 남는 값이라 되돌려 놓는다. 뒤의 창 점검까지 바뀐다.
         self.root.tk.call("tk", "scaling", 1.5 * 96 / 72)
         tree = ttk.Treeview(self.root, columns=("result",), show="tree headings")
         set_columns(tree, (("#0", "항목", 128, False), ("result", "결과", 76, False)), fixed_min=True)
+        self.root.tk.call("tk", "scaling", before)
         self.assertEqual((tree.column("#0", "width"), tree.column("result", "width")), (192, 114))
         self.assertEqual(tree.column("result", "minwidth"), 114)
 
@@ -337,7 +360,9 @@ class WindowTests(unittest.TestCase):
         """창의 조사 시작 버튼부터 결과 표까지. 이벤트 고리는 실제 창과 같은 run_loop다."""
         from pubfinder.desktop.window import App, run_loop
 
-        with running(scenes.default_scene()) as (controller, _, __, ___):
+        scene = scenes.default_scene()
+        scene["exec"]["primary"]["sleep"] = 1.5  # 창은 1초마다 단계를 읽는다.
+        with running(scene) as (controller, _, __, ___):
             app = App(self.root, controller)
             app.settings_tab.effort.set("medium")
             app.settings_tab.model.set("fake-provider/fake-model")
@@ -411,13 +436,17 @@ class WindowTests(unittest.TestCase):
             # 추론 강도가 비어 있으면 위쪽 안내가 보인다.
             self.assertEqual(app.banner.winfo_manager(), "pack")
             app.notebook.select(app.results_tab)
-            self.root.update()
+            # 목록은 뒤에서 읽으므로 나올 때까지 창을 돌린다.
+            deadline = time.monotonic() + 20
+            while not app.results_tab.tree.get_children() and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(0.02)
             self.assertEqual(app.results_tab.tree.get_children(), (run_id,))
             app.results_tab.tree.selection_set(run_id)
             self.root.update()
             view = app.results_tab.result
             self.assertEqual(len(view.tree.get_children()), 13)
-            self.assertEqual(view.tree.item("presentation_date", "values")[0], "✓ 채택")
+            self.assertEqual(view.tree.item("presentation_date", "values")[0], "✓ 확인")
             view.tree.selection_set("presentation_date")
             self.root.update()
             detail = view.detail.get("1.0", "end")
@@ -441,8 +470,9 @@ class WindowTests(unittest.TestCase):
             deadline = time.monotonic() + 30
             while time.monotonic() < deadline:
                 try:
+                    self.root.winfo_exists()  # 창이 닫힌 뒤에는 실패한다.
                     self.root.update()
-                except Exception:  # noqa: BLE001 - destroy 뒤에는 update가 실패한다.
+                except Exception:  # noqa: BLE001
                     break
                 time.sleep(0.05)
             import tkinter as tk

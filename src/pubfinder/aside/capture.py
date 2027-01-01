@@ -22,7 +22,7 @@ from urllib.parse import urlsplit
 
 from ..sources import public_url
 from . import pages
-from .client import AsideClient
+from .client import AsideCancelled, AsideClient, cancelled, interruptible
 
 MAX_CAPTURE_BYTES = 30 * 1024 * 1024
 CHALLENGE_WAIT_SECONDS = 45
@@ -210,18 +210,22 @@ def looks_like_file(url: str) -> bool:
 
 
 class Capturer:
-    def __init__(self, client: AsideClient, *, resolve: Callable[..., Any] | None = None) -> None:
+    """`cancel`이 켜지면 하던 다시 열기를 기다리지 않고 바로 멈춘다(AsideCancelled, `capture_all`은 그때까지 받은 것)."""
+
+    def __init__(self, client: AsideClient, *, resolve: Callable[..., Any] | None = None, cancel: Any = None) -> None:
         self.client = client
         self.resolve = resolve
+        self.cancel = cancel
 
     def _public(self, url: str) -> bool:
-        return public_url(url, resolve=self.resolve) if self.resolve is not None else public_url(url)
+        options = {"resolve": self.resolve} if self.resolve is not None else {}
+        return interruptible(lambda: public_url(url, **options), self.cancel)
 
     def _base(self, url: str, kind: str) -> dict[str, Any]:
         return {"url": url, "kind": kind, "status": "unsafe", "final_url": url, "collected_at": time.time()}
 
     def _reply(self, script: str, marker: str) -> tuple[dict | None, str]:
-        result = self.client.repl(script)
+        result = self.client.repl(script, cancel=self.cancel)
         reply = reply_for(result["stdout"], marker)
         if reply is None:
             return None, result["error"] or "aside_repl_failed"
@@ -291,7 +295,8 @@ class Capturer:
             return {**out, "status": "access_failed", "error_type": f"http_{http_status}"}
         is_pdf = content.startswith(b"%PDF")
         try:
-            text = pages.pdf_text(content) if is_pdf else content.decode("utf-8", errors="replace")
+            text = (interruptible(lambda: pages.pdf_text(content, stopped=lambda: cancelled(self.cancel)), self.cancel)
+                    if is_pdf else content.decode("utf-8", errors="replace"))
         except ValueError as exc:
             return {**out, "status": "parse_failed", "error_type": str(exc)}
         if not is_pdf:
@@ -323,5 +328,12 @@ class Capturer:
             if deadline is not None and clock() >= deadline:
                 captures[url] = {"url": url, "status": "deadline_exceeded"}
                 continue
-            captures[url] = self.capture(url)
+            began = time.monotonic()
+            try:
+                captures[url] = self.capture(url)
+            except AsideCancelled:
+                break
+            captures[url]["seconds"] = round(time.monotonic() - began, 1)
+            if cancelled(self.cancel):
+                break
         return captures

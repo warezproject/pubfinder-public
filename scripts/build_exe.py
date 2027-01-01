@@ -52,15 +52,16 @@ GUIDE = """pubfinder 처음 쓰는 법
 3. pubfinder 창이 뜬다. 설정 탭에서 모델을 확인하고 추론 강도를 골라 저장한 뒤 점검을 누른다.
    모델은 처음에 claude-code/claude-sonnet-5-6(Claude 계정)이고, 이 모델이 한도·잔액·연결 문제로 거절되면
    anthropic/claude-sonnet-5-6(Anthropic API)로 다시 조사한다. 다른 모델은 Aside에 나온 이름 그대로 적는다.
-4. 한 건 조사 탭에서 논문명, 학술대회명, 저자를 넣고 조사 시작을 누른다. 한 건에 보통 1~4분 걸린다.
+4. 한 건 조사 탭에서 논문명, 학술대회명, 저자를 넣고 조사 시작을 누른다. 학술대회에서 발표한 논문만 되고 학술지 논문은 찾지 못한다.
+   조사하는 동안에는 Aside를 다른 일에 쓰지 않는다. 조사가 엉킬 수 있다.
 5. 끝낼 때는 창을 닫는다. 조사 중이면 멈출지 묻고, 진행 중인 Aside 세션을 멈춘 뒤 끝난다.
 
 설정(pubfinder.local.toml)과 결과(pubfinder-runs 폴더)는 이 폴더에 남는다.
 점검·조사를 창 없이 하려면 PowerShell에서 Start-Process -Wait -NoNewWindow .\\pubfinder.exe -ArgumentList 'check-aside'
 처럼 부른다(search, verify도 된다. 자세한 것은 아래 주소의 README).
 새 판을 다른 폴더에 풀면 설정을 다시 정하거나 예전 폴더의 pubfinder.local.toml을 옮겨 온다.
-조사에는 Aside에 연결한 모델의 사용료가 든다(한 건 평균 약 0.35달러).
-한쪽 조사만 찾은 항목이 있으면 한 번 더 확인하고, 이때 0.1달러쯤 더 든다. 설정 탭에서 끌 수 있다.
+조사는 한 건에 몇 분 걸리고, Aside에 연결한 모델의 사용료가 든다. 조사한 기록이 있으면 지난 시간과 사용료를 창에 보여 준다.
+한쪽 조사만 찾은 항목이 있으면 한 번 더 확인하고, 이때 시간과 사용료가 더 든다. 설정 탭에서 끌 수 있다.
 exe에 함께 든 제3자 소프트웨어는 제3자 고지.txt와 licenses 폴더에 적었다.
 자세한 설명: https://github.com/warezproject/pubfinder-public
 """

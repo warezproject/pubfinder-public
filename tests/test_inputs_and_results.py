@@ -194,9 +194,10 @@ class ResultParsingTests(unittest.TestCase):
         raw = json.loads(h.primary_file(self.query, h.observations()))
         raw["trail"].append({"query": "", "url": "", "purpose": "program", "result": "confirmed"})
         raw["trail"].append({"query": "q", "url": "ftp://x", "purpose": "program", "result": "confirmed"})
+        raw["trail"].append({"query": "q", "url": "http://[broken", "purpose": "program", "result": "confirmed"})
         parsed = self.parse(json.dumps(raw).encode())
         self.assertEqual(len(parsed["trail"]), 1)
-        self.assertIn("trail_rows_dropped:2", parsed["notes"])
+        self.assertIn("trail_rows_dropped:3", parsed["notes"])
 
     def test_not_json(self):
         with self.assertRaisesRegex(ResultError, "result_json_invalid"):
