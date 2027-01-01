@@ -50,8 +50,8 @@ GUIDE = """pubfinder 처음 쓰는 법
 2. 이 폴더의 pubfinder.exe를 더블클릭한다.
    처음 실행할 때 Windows의 PC 보호 화면이 뜨면 추가 정보를 누르고 실행을 누른다.
 3. pubfinder 창이 뜬다. 설정 탭에서 모델을 확인하고 추론 강도를 골라 저장한 뒤 점검을 누른다.
-   모델은 처음에 claude-code/claude-sonnet-5-5(Claude 계정)이고, 이 모델이 한도·잔액·연결 문제로 거절되면
-   anthropic/claude-sonnet-5-5(Anthropic API)로 다시 조사한다. 다른 모델은 Aside에 나온 이름 그대로 적는다.
+   모델은 처음에 claude-code/claude-sonnet-5-6(Claude 계정)이고, 이 모델이 한도·잔액·연결 문제로 거절되면
+   anthropic/claude-sonnet-5-6(Anthropic API)로 다시 조사한다. 다른 모델은 Aside에 나온 이름 그대로 적는다.
 4. 한 건 조사 탭에서 논문명, 학술대회명, 저자를 넣고 조사 시작을 누른다. 한 건에 보통 1~4분 걸린다.
 5. 끝낼 때는 창을 닫는다. 조사 중이면 멈출지 묻고, 진행 중인 Aside 세션을 멈춘 뒤 끝난다.
 

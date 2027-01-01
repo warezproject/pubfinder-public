@@ -29,8 +29,8 @@ EDITABLE_ASIDE = {"model": str, "effort": str, "fallback_model": str, "executabl
 OPTIONAL_ASIDE = {"executable"}
 # 화면의 모델 기본값. 설정 파일에 키가 없을 때만 쓴다.
 # 주 모델은 Aside에 Claude 계정으로 연결한 모델, 대체 모델은 Anthropic API 모델이다. 명령줄에는 기본값이 없다.
-DEFAULT_MODEL = "claude-code/claude-sonnet-5-5"
-DEFAULT_FALLBACK_MODEL = "anthropic/claude-sonnet-5-5"
+DEFAULT_MODEL = "claude-code/claude-sonnet-5-6"
+DEFAULT_FALLBACK_MODEL = "anthropic/claude-sonnet-5-6"
 EDITABLE_RESEARCH = {"korean_place_as_korea": bool, "confirmation": bool}
 
 

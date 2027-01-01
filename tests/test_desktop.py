@@ -141,7 +141,7 @@ class FlowTests(unittest.TestCase):
             # 점검 결과에 실제로 쓸 모델을 보여 준다.
             self.assertEqual(done["report"]["checks"][0],
                              {"name": "settings", "ok": True,
-                              "detail": "fake-provider/fake-model · medium · 못 쓸 때 anthropic/claude-sonnet-5-5"})
+                              "detail": "fake-provider/fake-model · medium · 못 쓸 때 anthropic/claude-sonnet-5-6"})
 
     def test_check_without_saved_model_does_not_pass(self):
         # Aside가 준비돼 있어도 추론 강도가 없으면 조사를 못 하니 점검을 통과로 보이면 안 된다.
@@ -229,8 +229,8 @@ class StorageTests(unittest.TestCase):
             store = Store(Path(tmp))
             # 아무것도 저장하지 않으면 Claude 계정 모델을 쓰고, 못 쓰면 Anthropic API 모델로 넘어간다.
             self.assertEqual((store.settings().model, store.settings().fallback_model),
-                             ("claude-code/claude-sonnet-5-5", "anthropic/claude-sonnet-5-5"))
-            self.assertEqual(store.settings_view()["model"], "claude-code/claude-sonnet-5-5")
+                             ("claude-code/claude-sonnet-5-6", "anthropic/claude-sonnet-5-6"))
+            self.assertEqual(store.settings_view()["model"], "claude-code/claude-sonnet-5-6")
             self.assertFalse(store.settings_view()["configured"])
             store.save_settings({"model": "a/b", "effort": "low", "fallback_model": " c/d "})
             self.assertEqual(store.settings().fallback_model, "c/d")

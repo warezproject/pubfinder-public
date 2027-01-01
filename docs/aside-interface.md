@@ -76,4 +76,4 @@ python -m pubfinder check-aside --with-exec --model provider/model-name --effort
 Aside 앱(데몬) 판을 읽을 수 있으면 `daemon_version` 줄이 더 나온다.
 
 `--with-exec` 한 번에 약 5만 토큰, 0.07달러가 들었다(2026-12-21, Aside CLI 2.26.1220.1820).
-Claude 구독으로 연결한 모델은 `claude-code/claude-sonnet-5-5`처럼 적는다.
+Claude 구독으로 연결한 모델은 `claude-code/claude-sonnet-5-6`처럼 적는다.

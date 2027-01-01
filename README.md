@@ -50,7 +50,7 @@ python -m pip install -e .
 
 ```toml
 [aside]
-model = "anthropic/claude-sonnet-5-5"
+model = "anthropic/claude-sonnet-5-6"
 effort = "medium"
 ```
 
