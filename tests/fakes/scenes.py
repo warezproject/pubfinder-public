@@ -87,7 +87,8 @@ def pdf_entry(text: str) -> dict:
 @contextmanager
 def fake_aside(scene: dict):
     """장면 파일·가짜 홈을 만들고 환경 변수를 잠깐 바꾼다. (settings, 폴더, 명령 기록 읽기 함수)를 돌려준다."""
-    with tempfile.TemporaryDirectory() as tmp:
+    # 백신이 새 파일을 잠깐 잡고 있으면 폴더가 지워지지 않는다. 그것으로 시험이 실패하지는 않게 한다.
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         root = Path(tmp)
         (root / "scene.json").write_text(json.dumps(scene), encoding="utf-8")
         # 실제 Aside처럼 계정 폴더는 처음부터 있다(지시 파일을 여기에 쓴다).

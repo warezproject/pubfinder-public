@@ -85,7 +85,19 @@ class CheckAsideTests(unittest.TestCase):
         client.stop.assert_called_once_with("abcd1234")
         with mock.patch.object(check, "check_aside", side_effect=KeyboardInterrupt), contextlib.redirect_stderr(io.StringIO()) as text:
             self.assertEqual(cli.main(["check-aside", "--model", "m/m", "--effort", "low"]), 1)
-        self.assertEqual(text.getvalue().strip(), "점검을 중단했습니다.")
+        self.assertEqual(text.getvalue().strip(), "점검을 중단합니다.")
+
+    def test_ctrl_c_waits_until_the_check_has_stopped(self):
+        ended = []
+
+        def checking(_settings, *, cancel, **_options):
+            ended.append(cancel.wait(20))  # 멈추라는 말이 올 때까지 돈다.
+            return {"ok": False}
+
+        with mock.patch.object(check, "check_aside", side_effect=checking), mock.patch.object(cli, "wait", side_effect=KeyboardInterrupt), \
+                contextlib.redirect_stderr(io.StringIO()) as text:
+            self.assertEqual(cli.main(["check-aside", "--model", "m/m", "--effort", "low"]), 1)
+        self.assertEqual((ended, text.getvalue().strip()), ([True], "점검을 중단합니다."))
 
     def test_check_reports_broken_capture(self):
         scene = check_scene()
@@ -124,6 +136,13 @@ class ConfigTests(unittest.TestCase):
             load(self.write('[aside]\nresearch_timeout = "long"\n'))
         with self.assertRaises(SettingsError):
             load(self.write('[other]\nx = 1\n'))
+        for text in ("aside = 3\n", "aside = []\n", 'research = ""\n'):
+            with self.assertRaises(SettingsError, msg=text):
+                load(self.write(text))
+        korean = self.write("")
+        korean.write_bytes('[aside]\nmodel = "가/나"\n'.encode("cp949"))  # 메모장의 ANSI로 저장한 파일
+        with self.assertRaises(SettingsError):
+            load(korean)
         with self.assertRaises(SettingsError):
             load(Path(tempfile.mkdtemp()) / "missing.toml")
 

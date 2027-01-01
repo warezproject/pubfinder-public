@@ -11,7 +11,7 @@ from pubfinder.aside import client as module
 from pubfinder.aside import transcript
 from pubfinder.aside.client import AsideClient
 from pubfinder.aside.settings import AsideSettings
-from pubfinder.desktop.labels import hint_for
+from pubfinder.desktop.words import problem_of
 
 STUCK = "aside_daemon_unresponsive"
 
@@ -80,7 +80,7 @@ class DaemonGuardTests(unittest.TestCase):
         self.assertEqual((record["termination"], record["error_type"]), ("launch_failed", STUCK))
         reason = transcript.failure_status(record, transcript.summarize(None))
         self.assertEqual(reason, f"research_unavailable:{STUCK}")
-        self.assertIn("응답하지 않습니다", hint_for(reason))
+        self.assertIn("응답하지 않아요", problem_of(reason).title)
         self.assertEqual((self.calls, self.spawned), (["--version"], []))
 
     def test_failed_wait_is_not_repeated_for_every_address(self):

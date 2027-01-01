@@ -311,8 +311,11 @@ class Run:
             self.dir.mkdir(parents=True, exist_ok=True)
             with (self.dir / "result.json").open("x", encoding="utf-8", errors="replace") as file:
                 json.dump(result, file, ensure_ascii=False, indent=1, default=str)
-        except OSError:
+        except FileExistsError:
             pass
+        except OSError:  # 디스크가 가득 차면 빈 파일만 생긴다. 남겨 두면 결과가 있는 줄 안다.
+            with contextlib.suppress(OSError):
+                (self.dir / "result.json").unlink()
         self._cleanup_account_artifacts()
         return result
 

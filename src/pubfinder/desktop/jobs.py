@@ -16,14 +16,16 @@ from typing import Any, Callable
 from ..aside.settings import SettingsError
 from ..check import check_aside
 from ..query import QueryError, make_query
-from ..runner import Run
-from .storage import Store, summary
+from ..runner import LEFT_RUNNING, Run
+from .storage import Store, paper_key, summary
 
 MAX_KEPT_JOBS = 50
 # 다음 편도 못 할 문제가 났을 때 다음 편을 시작하기 전에 기다리는 시간. 잠깐 끊긴 것이면 그사이 풀린다.
 PAUSE_SECONDS = 60.0
 # 다음 편도 못 할 문제의 이름(실패 사유에 들어 있다).
-NEXT_TOO = ("aside_unavailable", "research_unavailable", "research_not_started", "instructions_unreadable")
+NEXT_TOO = ("aside_unavailable", "research_unavailable", "research_not_started", "instructions_unreadable", "No space left", "[WinError 112]")
+# 결과를 얻지 못한 논문의 상태.
+LEFT = {"failed", "cancelled", "skipped"}
 
 
 @dataclass
@@ -38,6 +40,7 @@ class Item:
     run_id: str = ""
     result: dict = field(default_factory=dict)
     error: str = ""
+    failures: int = 0
 
     def view(self) -> dict:
         return {"index": self.index, "title": self.title, "venue": self.venue, "authors": self.authors,
@@ -53,6 +56,7 @@ class Job:
     items: list[Item] = field(default_factory=list)
     state: str = "queued"  # queued, running, done, failed, cancelled, stopped(skipped가 있음)
     stopped: str = ""  # 나머지를 조사하지 않고 멈춘 까닭
+    opened: float = 0.0  # 여러 건 조사의 목록을 연 때
     with_exec: bool = False
     report: dict = field(default_factory=dict)
     error: str = ""
@@ -85,6 +89,7 @@ class JobManager:
         self.resolve = resolve
         self.pause = pause
         self._run: Run | None = None
+        self._stopped: Job | None = None  # 창을 닫을 때 돌던 작업
         self._jobs: dict[str, Job] = {}
         self._order: deque[str] = deque()
         self._queue: deque[str] = deque()
@@ -102,17 +107,37 @@ class JobManager:
             self._order.append(job.id)
             self._queue.append(job.id)
             while len(self._order) > MAX_KEPT_JOBS:
-                old = self._order.popleft()
-                if old not in self._queue and self._jobs.get(old) and self._jobs[old].state != "running":
-                    self._jobs.pop(old, None)
+                old = self._jobs.get(self._order.popleft())
+                # 여러 편 조사는 남긴다. 화면에 보이는 멈춘 목록을 이어서 조사하거나 남은 논문을 저장할 수 있어야 한다.
+                if old and old.kind != "batch" and old.state != "running" and old.id not in self._queue:
+                    del self._jobs[old.id]
         self._wake.set()
         return job
 
-    def submit_queries(self, rows: list[dict], kind: str) -> Job:
-        job = Job(id=uuid.uuid4().hex[:12], kind=kind, created=time.time())
+    def submit_queries(self, rows: list[dict], kind: str, opened: float = 0.0) -> Job:
+        """`opened`는 여러 건 조사의 목록을 연 때다. 그 뒤에 한 건 조사로 먼저 찾은 논문은 다시 조사하지 않는다."""
+        now = time.time()
+        job = Job(id=uuid.uuid4().hex[:12], kind=kind, created=now, opened=opened or now)
         job.items = [Item(index=i, title=row["title"], venue=row["venue"], authors=list(row["authors"]),
                           year=row.get("year", "")) for i, row in enumerate(rows)]
+        if kind == "batch":
+            self._keep_left(job)  # 창을 닫거나 PC가 꺼져도 남은 것을 이어서 할 수 있게, 시작하기 전에 적는다.
         return self._add(job)
+
+    def retry(self, job_id: str) -> bool:
+        """끝난 작업에서 결과를 얻지 못한 논문만 다시 대기열에 넣는다. 할 것이 없으면 거짓."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            items = [item for item in job.items if item.state in LEFT] if job and job.state not in {"queued", "running"} else []
+            if job is None or not items:
+                return False
+            for item in items:
+                item.state, item.stage, item.run_id, item.result, item.error = "queued", "", "", {}, ""
+            job.state, job.stopped, job.error, job.cancel = "queued", "", "", threading.Event()
+            self._queue.append(job_id)
+        self._keep_left(job)  # 그사이 첫 화면에서 지웠어도, 조사하다가 창을 닫으면 남아야 한다.
+        self._wake.set()
+        return True
 
     def submit_check(self, *, with_exec: bool) -> Job:
         return self._add(Job(id=uuid.uuid4().hex[:12], kind="check", created=time.time(), with_exec=with_exec))
@@ -138,7 +163,8 @@ class JobManager:
                 self._queue.remove(job_id)
                 job.state = "cancelled"
                 for item in job.items:
-                    item.state = "cancelled"
+                    if item.state == "queued":  # 이어서 조사하려고 기다리던 것이면, 앞에서 끝난 논문은 그대로 둔다.
+                        item.state = "cancelled"
         return True
 
     def cancel_all(self) -> None:
@@ -147,11 +173,17 @@ class JobManager:
         for job_id in ids:
             self.cancel(job_id)
 
-    def busy(self) -> bool:
+    def unfinished(self) -> set[str]:
+        """기다리거나 도는 작업의 종류."""
         with self._lock:
-            return bool(self._queue) or any(job.state == "running" for job in self._jobs.values())
+            return {job.kind for job in self._jobs.values() if job.state in {"queued", "running"}}
+
+    def busy(self) -> bool:
+        return bool(self.unfinished())
 
     def stop(self) -> None:
+        with self._lock:
+            self._stopped = self._stopped or next((job for job in self._jobs.values() if job.state == "running"), None)
         self._stopping.set()
         self.cancel_all()
         self._wake.set()
@@ -161,7 +193,12 @@ class JobManager:
         self._worker.join(timeout)
         run = self._run
         if self._worker.is_alive() and run is not None:
+            run.warnings.append(LEFT_RUNNING)
             run.abandon("cancelled")
+
+    def left_running(self) -> bool:
+        """닫을 때 돌던 작업의 Aside 세션이 남아 있을 수 있는가. `join` 뒤에 본다."""
+        return self._worker.is_alive() or any(item.result.get("left_running") for item in (self._stopped.items if self._stopped else []))
 
     # 실행 -----------------------------------------------------------------------------------------------------
 
@@ -202,10 +239,13 @@ class JobManager:
                                     "detail": problem or f"{settings.model} · {settings.effort}{fallback}"})
         report["ok"] = bool(report["ok"]) and not problem
         job.report = report
+        if not job.cancel.is_set():
+            self.store.save_report(report)
 
     def _run_queries(self, job: Job) -> None:
         trouble = ""  # 바로 앞 편이 못 끝난 까닭. 다음 편도 못 할 문제일 때만 남는다.
-        for item in job.items:
+        # 이어서 조사할 때는 앞에서 실패한 논문을 뒤로 미룬다. 늘 실패하는 논문이 앞에 있으면 뒤의 논문까지 가지 못하고 다시 멈춘다.
+        for item in sorted((item for item in job.items if item.state == "queued"), key=lambda item: item.failures):
             if trouble and not (job.stopped or job.cancel.is_set()):
                 item.state, item.stage = "running", "앞 논문이 실패해 잠시 기다리는 중"
                 job.cancel.wait(self.pause)
@@ -214,13 +254,28 @@ class JobManager:
                 continue
             item.state = "running"
             try:
-                state, problem = self._run_item(job, item)
+                state, problem = self._found(job, item) or self._run_item(job, item)
             except Exception as exc:  # noqa: BLE001 - 한 편의 오류가 다음 편을 막지 않게 한다.
                 item.error, state, problem = f"unexpected_error:{type(exc).__name__}: {exc}"[:500], "failed", ""
             if problem and trouble:
                 job.stopped = problem
             trouble = problem
+            item.failures += state == "failed"
             item.stage, item.state = "", state
+            self._keep_left(job)
+
+    def _keep_left(self, job: Job) -> None:
+        """결과가 없는 논문을 적고, 나온 논문을 뺀다. 파일이 잠겨 적지 못했으면 다음 편이 끝날 때 다시 맞춘다."""
+        left = [item.view() for item in job.items if item.state != "done"] if job.kind == "batch" else []
+        self.store.change_leftover(left, [item.view() for item in job.items if item.state == "done"], job.opened)
+
+    def _found(self, job: Job, item: Item) -> tuple[str, str] | None:
+        """여러 건 조사의 목록을 연 뒤에 같은 설정의 한 건 조사로 먼저 찾은 논문이면 그 결과를 쓴다. 또 조사하면 사용료가 두 번 든다."""
+        found = self.store.found(job.opened, same=True).get(paper_key(item.view())) if job.kind == "batch" else None
+        if found is None or found["run_id"] in {one.run_id for one in job.items}:  # 같은 논문이 두 줄이면 지금처럼 따로 조사한다.
+            return None
+        item.run_id, item.result = found["run_id"], found
+        return "done", ""
 
     def _run_item(self, job: Job, item: Item) -> tuple[str, str]:
         """논문 한 편을 조사한다. (끝난 상태, 다음 편도 못 할 문제면 그 까닭)을 돌려준다."""
@@ -246,10 +301,11 @@ class JobManager:
         finally:
             self._run = None
         item.result = summary(result, run.run_id)
-        item.run_id = run.run_id
+        written = (self.store.runs_dir / run.run_id / "result.json").is_file()  # 디스크가 가득 차면 쓰지 못한다.
+        item.run_id = run.run_id if written else ""
         if result.get("status") != "failed":
             return "done", ""
         if result.get("reason") == "cancelled":
             return "cancelled", ""
         item.error = str(result.get("reason") or "")
-        return "failed", item.error if _hits_the_next(result) else ""
+        return "failed", item.error if not written or _hits_the_next(result) else ""

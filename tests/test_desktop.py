@@ -1,21 +1,28 @@
-"""Windows 창 시험. 동작은 `Controller`로 보고(가짜 Aside CLI를 실제 하위 프로세스로 부른다), 창은 띄워서 그려지는지만 본다."""
+"""창이 부르는 동작의 시험. 가짜 Aside CLI를 실제 하위 프로세스로 불러 조사부터 저장까지 본다. 화면은 `test_window.py`에서 본다."""
 
-import json
+import gc
 import os
 import tempfile
+import threading
 import time
 import unittest
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
+from unittest import mock
 
+from pubfinder import app as app_module
 from pubfinder.app import single_instance
+from pubfinder.aside import client as aside_client
 from pubfinder.aside.settings import SettingsError
+from pubfinder.cli import build_parser, settings_from
+from pubfinder.desktop import kit
+from pubfinder.desktop.batch import read_csv_file
 from pubfinder.desktop.controller import BatchError, Controller, split_authors
 from pubfinder.desktop.export import csv_rows
 from pubfinder.desktop.jobs import JobManager
-from pubfinder.desktop.labels import hint_for, run_time
-from pubfinder.desktop.storage import Store, parse_batch_csv
+from pubfinder.desktop.storage import DEFAULT_FALLBACK_MODEL, DEFAULT_MODEL, Store, parse_batch_csv
+from pubfinder.desktop.words import problem_of, run_time
 from pubfinder.query import QueryError
 from tests import helpers as h
 from tests.fakes import scenes
@@ -56,8 +63,9 @@ class FlowTests(unittest.TestCase):
     def test_settings_roundtrip(self):
         with running(scenes.default_scene()) as (controller, store, _, __):
             self.assertFalse(controller.state()["settings"]["configured"])
-            saved = controller.save_settings({"model": "p/m", "effort": "low", "executable": "C:\\Tools\\Aside\\aside.exe",
-                                              "research_timeout": 900, "korean_place_as_korea": False, "confirmation": False})
+            controller.save_settings({"model": "p/m", "effort": "low", "executable": "C:\\Tools\\Aside\\aside.exe",
+                                      "research_timeout": 900, "korean_place_as_korea": False, "confirmation": False})
+            saved = controller.state()["settings"]
             self.assertEqual(saved["executable"], "C:\\Tools\\Aside\\aside.exe")
             self.assertTrue(saved["configured"])
             self.assertFalse(store.options().korean_place_as_korea)
@@ -272,44 +280,118 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(split_authors([" A ", ""]), ["A"])
         self.assertEqual(run_time("20261125T170512-adc343dc"), "2026-11-25 17:05")
         self.assertEqual(run_time("x"), "")
-        self.assertIn("잔액", hint_for("primary:research_unavailable:out_of_credit"))
-        self.assertIn("다시 켠", hint_for("primary:research_unavailable:session_connection"))
-        self.assertIn("aside update", hint_for("aside_unavailable:aside_daemon_version_mismatch:x"))
-        self.assertEqual(hint_for("뭔지 모를 오류"), "")
+        self.assertIn("잔액", problem_of("primary:research_unavailable:out_of_credit").title)
+        self.assertIn("완전히 껐다가", " ".join(problem_of("primary:research_unavailable:session_connection").steps))
+        self.assertIn("aside update", " ".join(problem_of("aside_unavailable:aside_daemon_version_mismatch:x").steps))
+        self.assertEqual(problem_of("뭔지 모를 오류")[:2], ("", "뭔지 모를 오류"))
+
+    @unittest.skipUnless(os.name == "nt", "Windows에서만 켜져 있는지 본다")
+    def test_aside_state_is_read_without_calling_it(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store, program = Store(Path(tmp)), Path(tmp) / "aside.exe"
+            store.save_settings({"executable": str(program)})
+            controller = Controller(store, JobManager(store), opener=lambda _path: None)
+            try:
+                with mock.patch.object(aside_client, "_browser_open", return_value=True) as opened, \
+                        mock.patch.object(aside_client.subprocess, "run", side_effect=AssertionError):
+                    for shortcut, state in ((None, "missing"), (Path("Aside.lnk"), "no_cli")):  # 브라우저만 설치했으면 CLI가 없다고 알린다.
+                        with mock.patch.object(controller, "aside_app", return_value=shortcut):
+                            self.assertEqual(controller.aside(), state)
+                    with mock.patch("shutil.which", return_value=str(program)):  # 이름만 적어 PATH에서 찾는 것도 실행할 수 있다.
+                        self.assertEqual(controller.aside(), "open")
+                    program.write_bytes(b"MZ")
+                    self.assertEqual(controller.aside(), "open")
+                    opened.return_value = False
+                    self.assertEqual(controller.aside(), "closed")
+            finally:
+                controller.shutdown(10)
 
     def test_cp949_csv_is_read(self):
-        from pubfinder.desktop.window import read_csv_file
-
         with tempfile.TemporaryDirectory() as tmp:
             utf8, legacy = Path(tmp) / "a.csv", Path(tmp) / "b.csv"
             utf8.write_bytes("\ufeff논문명,학술대회명,저자\n".encode("utf-8"))
             legacy.write_bytes("논문명,학술대회명,저자\n".encode("cp949"))
-            self.assertEqual(read_csv_file(utf8), ("논문명,학술대회명,저자\n", ""))
-            text, note = read_csv_file(legacy)
-            self.assertEqual(text, "논문명,학술대회명,저자\n")
-            self.assertIn("CP949", note)
+            self.assertEqual(read_csv_file(utf8), ("논문명,학술대회명,저자\n", False))
+            self.assertEqual(read_csv_file(legacy), ("논문명,학술대회명,저자\n", True))
 
 
 class ExeCommandLineTests(unittest.TestCase):
     def test_cli_commands_run_without_window_and_use_saved_settings(self):
-        from unittest import mock
-
-        from pubfinder import app
-
+        app = app_module
         with tempfile.TemporaryDirectory() as tmp:
             data = Path(tmp)
-            (data / "pubfinder.local.toml").write_text('[aside]\nmodel = "p/m"\neffort = "low"\n', encoding="utf-8")
+            (data / "pubfinder.local.toml").write_text('[aside]\neffort = "low"\n', encoding="utf-8")  # 처음 준비만 마친 파일
+            like_the_window = ["--config", str(data / "pubfinder.local.toml"), "--model", DEFAULT_MODEL, "--fallback-model", DEFAULT_FALLBACK_MODEL,
+                               "--out", str(data / "pubfinder-runs")]
             with mock.patch("pubfinder.cli.main", return_value=0) as cli_main, \
                     mock.patch.object(app, "default_data_dir", return_value=data), \
                     mock.patch.object(app, "run_window") as window:
                 self.assertEqual(app.main(["check-aside", "--with-exec"]), 0)
-                self.assertEqual(cli_main.call_args.args[0],
-                                 ["check-aside", "--config", str(data / "pubfinder.local.toml"), "--with-exec"])
+                self.assertEqual(cli_main.call_args.args[0], ["check-aside", *like_the_window, "--with-exec"])
+                settings, research = settings_from(build_parser().parse_args(cli_main.call_args.args[0]))
+                settings.check()
+                self.assertEqual((settings.effort, research), ("low", {}))
+                # 사용자가 적은 옵션이 먼저다. 설정 파일에 결과 폴더가 있으면 그것을 쓴다.
+                app.main(["check-aside", "--model", "p/m"])
+                self.assertEqual(settings_from(build_parser().parse_args(cli_main.call_args.args[0]))[0].model, "p/m")
+                (data / "pubfinder.local.toml").write_text('[research]\nout_dir = "따로"\n', encoding="utf-8")
+                app.main(["check-aside"])
+                self.assertNotIn("--out", cli_main.call_args.args[0])
+                (data / "pubfinder.local.toml").write_text("[aside\n", encoding="utf-8")  # 깨진 파일은 명령줄이 까닭을 알린다.
+                app.main(["check-aside"])
+                self.assertEqual(cli_main.call_args.args[0], ["check-aside", *like_the_window[:2]])
                 app.main(["search", "--config", "other.toml", "--title", "t"])
                 self.assertEqual(cli_main.call_args.args[0], ["search", "--config", "other.toml", "--title", "t"])
                 app.main(["verify", "r.json"])
                 self.assertEqual(cli_main.call_args.args[0], ["verify", "r.json"])
                 window.assert_not_called()
+
+    def test_old_settings_next_to_the_exe_are_used_until_they_are_brought(self):
+        # 0.3까지는 설정을 exe 옆에 두었다. 새 판을 그 자리에 풀고 명령줄만 쓰는 사람의 설정이 갑자기 사라지면 안 된다.
+        with tempfile.TemporaryDirectory() as tmp:
+            data, here, above = (Path(tmp) / name for name in ("data", "old/pubfinder", "old"))
+            here.mkdir(parents=True)
+            with mock.patch("pubfinder.cli.main", return_value=0) as cli_main, \
+                    mock.patch.object(app_module, "default_data_dir", return_value=data), \
+                    mock.patch.object(app_module, "old_folders", return_value=(here, above)):
+                app_module.main(["check-aside"])
+                self.assertEqual(cli_main.call_args.args[0], ["check-aside"])
+                for folder in (above, here, data):  # 뒤로 갈수록 먼저 쓰는 것이다.
+                    folder.mkdir(exist_ok=True)
+                    (folder / "pubfinder.local.toml").write_text("[aside]\n", encoding="utf-8")
+                    app_module.main(["check-aside"])
+                    self.assertEqual(cli_main.call_args.args[0][:3], ["check-aside", "--config", str(folder / "pubfinder.local.toml")])
+                    self.assertEqual(cli_main.call_args.args[0][-2:], ["--out", str(folder / "pubfinder-runs")])
+
+    def test_data_folder_of_the_exe(self):
+        from pubfinder.desktop import storage
+
+        with mock.patch.object(storage.sys, "frozen", True, create=True), mock.patch.object(storage.sys, "executable", "C:\\새 폴더\\pubfinder\\pubfinder.exe"), \
+                mock.patch.dict(os.environ, {"LOCALAPPDATA": "C:\\Local"}):
+            self.assertEqual(storage.default_data_dir(), Path("C:\\Local\\pubfinder"))
+            self.assertEqual(storage.old_folders(), (Path("C:\\새 폴더\\pubfinder"), Path("C:\\새 폴더")))
+        self.assertEqual((storage.default_data_dir(), storage.old_folders()), (Path.cwd(), ()))
+        with mock.patch.object(storage, "_writable", return_value=False), mock.patch.dict(os.environ, {"LOCALAPPDATA": "C:\\Local"}):
+            self.assertEqual(storage.default_data_dir(), Path("C:\\Local\\pubfinder"))  # 소스를 쓸 수 없는 폴더에서 켰을 때
+
+    def test_broken_settings_are_asked_about_before_the_window_opens(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = Store(Path(tmp))
+            store.config_path.write_text("[aside\n", encoding="utf-8")
+            for again in (False, True):
+                with mock.patch("tkinter.messagebox.askyesno", return_value=again) as asked:
+                    self.assertEqual(app_module._settings_read(store), again)
+                self.assertIn(str(store.config_path), asked.call_args.args[1])
+                self.assertEqual(store.config_path.exists(), not again)  # 고르기 전에는 건드리지 않는다.
+            self.assertEqual(store.config_path.with_suffix(".bad").read_text(encoding="utf-8"), "[aside\n")
+            store.config_path.write_text("[aside\n", encoding="utf-8")
+            with mock.patch("tkinter.messagebox.askyesno", return_value=True), mock.patch("tkinter.messagebox.showerror") as told, \
+                    mock.patch.object(app_module, "replace_file", side_effect=PermissionError(13, "막힘")):
+                self.assertFalse(app_module._settings_read(store))  # 다른 프로그램이 잡고 있다.
+            self.assertIn("잠시 뒤에 다시 켜 주세요.", told.call_args.args[1])
+            store.config_path.unlink()
+            with mock.patch("tkinter.messagebox.askyesno", side_effect=AssertionError):
+                self.assertTrue(app_module._settings_read(store))
 
 
 @unittest.skipUnless(os.name == "nt", "Windows 뮤텍스 시험")
@@ -328,7 +410,7 @@ class SingleInstanceTests(unittest.TestCase):
 
 
 class WindowTests(unittest.TestCase):
-    """창을 실제로 띄워 탭과 결과 표가 그려지는지 본다. 화면이 없는 환경이면 건너뛴다."""
+    """시작부터 결과까지 창으로 한 번 돈다. 화면이 없는 환경이면 건너뛴다."""
 
     def setUp(self):
         import tkinter as tk
@@ -341,62 +423,57 @@ class WindowTests(unittest.TestCase):
 
     def tearDown(self):
         h.close_window(self.root)
-
-    def test_table_columns_follow_display_scaling(self):
-        # 150% 배율에서 결과 표의 '미채택'·'저자(원문 순서)'가 잘렸다(0.2.0). 칸 폭에 화면 배율을 곱한다.
-        from tkinter import ttk
-
-        from pubfinder.desktop.window import set_columns
-
-        before = self.root.tk.call("tk", "scaling")  # 창을 닫아도 남는 값이라 되돌려 놓는다. 뒤의 창 점검까지 바뀐다.
-        self.root.tk.call("tk", "scaling", 1.5 * 96 / 72)
-        tree = ttk.Treeview(self.root, columns=("result",), show="tree headings")
-        set_columns(tree, (("#0", "항목", 128, False), ("result", "결과", 76, False)), fixed_min=True)
-        self.root.tk.call("tk", "scaling", before)
-        self.assertEqual((tree.column("#0", "width"), tree.column("result", "width")), (192, 114))
-        self.assertEqual(tree.column("result", "minwidth"), 114)
+        del self.root
+        gc.collect()
 
     def test_search_through_window_with_run_loop(self):
-        """창의 조사 시작 버튼부터 결과 표까지. 이벤트 고리는 실제 창과 같은 run_loop다."""
+        """처음 켠 창에서 추론 강도를 고르고 논문을 적어 결과를 보기까지. 이벤트 고리는 실제 창과 같은 run_loop다."""
         from pubfinder.desktop.window import App, run_loop
 
         scene = scenes.default_scene()
-        scene["exec"]["primary"]["sleep"] = 1.5  # 창은 1초마다 단계를 읽는다.
-        with running(scene) as (controller, _, __, ___):
+        scene["exec"]["primary"]["sleep"] = 1.5  # 창은 0.5초쯤마다 단계를 읽는다.
+        with running(scene) as (controller, _, __, ___), mock.patch.object(kit, "SETTLE", float("-inf")):
+            controller.save_settings({"model": "fake-provider/fake-model"})
             app = App(self.root, controller)
-            app.settings_tab.effort.set("medium")
-            app.settings_tab.model.set("fake-provider/fake-model")
-            tab = app.search_tab
-            tab.title.insert("1.0", h.TITLE)
-            tab.venue.insert(0, h.VENUE)
-            tab.year.insert(0, "2026")
-            tab.authors.insert("1.0", "Alex Sample; Riley Fixture")
-            seen: dict = {"stages": set()}
+            search = app.screens["search"]
+            seen: dict = {"first": search.view is search.setup, "said": set()}
 
             def watch():
-                if tab.job_id:
-                    seen["stages"].add(tab.stage.cget("text"))
+                if search.job_id:
+                    if search.running is not None:
+                        seen["said"].add((search.running.step, search.running.title.cget("text")))
                     self.root.after(100, watch)
                     return
-                view = tab.result
-                seen.update(run_id=view.run_id, status=view.status.cget("text"), rows=len(view.tree.get_children()),
-                            date=view.tree.item("presentation_date", "values")[1] if view.run_id else "",
-                            progress=tab.progress.winfo_manager(), start=str(tab.start_button.cget("state")))
+                view = search.view
+                seen.update(run_id=getattr(view, "run_id", ""), title=getattr(view, "deck", view).title.cget("text").strip(), rows=[])
+                if seen["run_id"]:
+                    seen["rows"] = [(line.key, line.value) for line in view.rows.rows if line.key]
                 app.close(ask=False)
 
             def start():
-                tab.start_button.invoke()
-                seen["queued"] = bool(tab.job_id)
+                search.setup.choices.pick("medium")
+                search.setup.start_button.invoke()
+                search.entry.fill({"title": h.TITLE, "venue": h.VENUE, "year": "2026", "authors": h.AUTHORS})
+                search.entry.start_button.invoke()
+                seen["queued"] = bool(search.job_id)
                 self.root.after(100, watch)
 
+            def broken(_kind, value, _trace):
+                seen["error"] = value
+                self.root.destroy()
+
+            self.root.report_callback_exception = broken  # 오류가 나면 바로 끝낸다.
             self.root.after(100, start)
             self.root.after(120000, self.root.destroy)  # 끝나지 않으면 시험이 멈추지 않게 한다.
-            run_loop(self.root)
-            self.assertTrue(seen.get("queued"), tab.message.cget("text") if seen.get("queued") is False else seen)
+            run_loop(self.root)  # 창이 닫혀야 끝난다.
+            self.assertIsNone(seen.get("error"))
+            self.assertTrue(seen["first"])
+            self.assertTrue(seen.get("queued"), search.entry.message.cget("text") if seen.get("queued") is False else seen)
             self.assertTrue(seen.get("run_id"), seen)
-            self.assertIn("확인됨", seen["status"])
-            self.assertEqual((seen["rows"], seen["date"], seen["progress"], seen["start"]), (13, "2026-06-10", "", "normal"))
-            self.assertTrue(any("조사 중" in stage for stage in seen["stages"]), seen["stages"])
+            self.assertEqual(seen["title"], "2026년 6월 10일에 발표했다고 나와요")
+            self.assertEqual((len(seen["rows"]), dict(seen["rows"])["presentation_date"]), (13, "2026년 6월 10일"))
+            self.assertIn(0, {step for step, _ in seen["said"]})
+            self.assertEqual(controller.results()[0]["run_id"], seen["run_id"])
 
     def test_run_loop_runs_timers_and_returns_on_destroy(self):
         from pubfinder.desktop.window import run_loop
@@ -409,76 +486,25 @@ class WindowTests(unittest.TestCase):
         self.assertEqual(fired, ["a", "b"])
         self.assertLess(time.monotonic() - started, 5)
 
-    def test_window_draws_tabs_results_and_closes(self):
-        from pubfinder.desktop.labels import FIELD_LABELS
-        from pubfinder.desktop.window import App
+    def test_unused_objects_are_cleared_only_in_the_window_thread(self):
+        """조사하는 스레드가 치우면 닫은 화면의 변수를 지우려다 하나마다 1초씩 멈춘다."""
+        from pubfinder.desktop.window import run_loop
 
-        with running(scenes.default_scene()) as (controller, store, _, __):
-            run_id = "20261125T170512-adc343dc"
-            folder = store.runs_dir / run_id
-            folder.mkdir(parents=True)
-            fields = {name: {"status": "not_adopted", "value": "", "reason_text": "두 조사 모두 확인하지 못함"}
-                      for name in FIELD_LABELS}
-            fields["presentation_date"] = {"status": "adopted", "value": "2026-06-10",
-                                           "evidence": {"url": h.PROGRAM_URL, "quote": "Wednesday 10 June 2026",
-                                                        "quote_verified": True},
-                                           "candidates": {"primary": {"value": "2026-06-10"},
-                                                          "review": {"value": "2026-06-10"}}}
-            result = {"status": "verified", "status_text": "같은 논문의 발표일·제목까지 확인됨",
-                      "query": {"title": h.TITLE, "venue": h.VENUE, "authors": h.AUTHORS, "year": "2026"},
-                      "fields": fields, "summary": {"adopted_count": 1}, "warnings": ["주의 하나"]}
-            (folder / "result.json").write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-            app = App(self.root, controller)
-            self.root.update()
-            self.assertEqual(self.root.title(), "pubfinder")
-            self.assertEqual([app.notebook.tab(tab, "text").strip() for tab in app.notebook.tabs()],
-                             ["한 건 조사", "여러 건 조사", "지난 결과", "설정"])
-            # 추론 강도가 비어 있으면 위쪽 안내가 보인다.
-            self.assertEqual(app.banner.winfo_manager(), "pack")
-            app.notebook.select(app.results_tab)
-            # 목록은 뒤에서 읽으므로 나올 때까지 창을 돌린다.
-            deadline = time.monotonic() + 20
-            while not app.results_tab.tree.get_children() and time.monotonic() < deadline:
-                self.root.update()
-                time.sleep(0.02)
-            self.assertEqual(app.results_tab.tree.get_children(), (run_id,))
-            app.results_tab.tree.selection_set(run_id)
-            self.root.update()
-            view = app.results_tab.result
-            self.assertEqual(len(view.tree.get_children()), 13)
-            self.assertEqual(view.tree.item("presentation_date", "values")[0], "✓ 확인")
-            view.tree.selection_set("presentation_date")
-            self.root.update()
-            detail = view.detail.get("1.0", "end")
-            self.assertIn(h.PROGRAM_URL, detail)
-            self.assertIn("1차 조사: 2026-06-10", detail)
-            self.assertEqual(str(view.link_button.cget("state")), "normal")
-            # 설정 탭에서 저장하면 안내가 사라진다.
-            app.settings_tab.effort.set("medium")
-            self.assertTrue(app.settings_tab.dirty)
-            self.assertTrue(app.settings_tab.save())
-            self.root.update()
-            self.assertEqual(app.banner.winfo_manager(), "")
-            self.assertEqual(store.load_config()[0]["effort"], "medium")
-            # 한 건 조사 탭의 입력 오류는 대기열에 넣지 않고 창에 보인다.
-            app.search_tab.title.insert("1.0", h.TITLE)
-            app.search_tab.venue.insert(0, h.VENUE)
-            app.search_tab.start()
-            self.assertIn("저자명", app.search_tab.message.cget("text"))
-            self.assertEqual(controller.jobs.recent(), [])
-            app.close(ask=False)
-            deadline = time.monotonic() + 30
-            while time.monotonic() < deadline:
-                try:
-                    self.root.winfo_exists()  # 창이 닫힌 뒤에는 실패한다.
-                    self.root.update()
-                except Exception:  # noqa: BLE001
-                    break
-                time.sleep(0.05)
-            import tkinter as tk
+        where: set[str] = set()
 
-            with self.assertRaises(tk.TclError):
-                self.root.winfo_exists()
+        def seen(phase: str, _info: dict) -> None:
+            where.add(threading.current_thread().name)
+
+        kept: list[list] = []
+        worker = threading.Thread(target=lambda: kept.extend([number] for number in range(50000)), name="worker")
+        gc.callbacks.append(seen)
+        self.addCleanup(gc.callbacks.remove, seen)
+        self.root.after(1, worker.start)
+        self.root.after(400, self.root.destroy)
+        run_loop(self.root)
+        worker.join()
+        self.assertEqual(where, {threading.current_thread().name})
+        self.assertTrue(gc.isenabled())
 
 
 if __name__ == "__main__":

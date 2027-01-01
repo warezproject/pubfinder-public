@@ -22,20 +22,27 @@ The app and documentation are in Korean. An Aside account with a connected model
    & "$env:LOCALAPPDATA\Aside\CLI\current\aside.exe" login
    ```
 
-   로그인 코드는 Aside 앱의 Settings > Account > Devices에서 승인합니다. CLI가 없으면 [Aside 문서](https://docs.aside.com)를 참고하세요.
+   로그인 코드는 Aside 앱의 Settings > Account > Devices에서 승인합니다. CLI가 없으면 Aside 앱의 Settings > Developers에서 설치합니다([Aside 문서](https://docs.aside.com/help/developers)).
 
 ## 창으로 쓰기
 
 1. [Releases](https://github.com/warezproject/pubfinder-public/releases/latest)에서 `pubfinder-windows.zip`을 받아 압축을 풉니다.
-2. `pubfinder.exe`를 실행합니다. 서명이 없어 Windows 경고가 뜰 수 있습니다. **추가 정보 → 실행**을 누르세요. 기관 PC에서는 보안 정책으로 막힐 수 있습니다.
-3. **설정** 탭에서 모델과 추론 강도를 고르고 저장한 뒤 **점검**을 누릅니다.
-4. **한 건 조사** 탭에 논문 정보를 입력하고 **조사 시작**을 누릅니다. 결과에서 항목을 고르면 근거 문장과 주소, 조사별로 찾은 값이 나옵니다.
+2. 풀린 `pubfinder` 폴더를 통째로 원하는 곳에 둡니다. `pubfinder.exe`만 따로 옮기면 켜지지 않습니다. 바탕 화면에서 켜려면 `pubfinder.exe`의 바로 가기를 만듭니다.
+3. `pubfinder.exe`를 실행합니다. 서명이 없어 Windows 경고가 뜰 수 있습니다. **추가 정보 → 실행**을 누르세요. 기관 PC에서는 보안 정책으로 막힐 수 있습니다.
+4. 얼마나 꼼꼼히 찾을지 고르고 **시작하기**를 누릅니다. 나중에 **설정**에서 바꿀 수 있습니다.
+5. 논문 제목, 학술대회, 저자를 적고 **조사 시작**을 누릅니다. 결과에서 항목을 누르면 근거 문장과 주소가 나오고, 두 조사의 답이 다르면 조사마다 낸 답도 나옵니다.
 
-여러 편은 **여러 건 조사** 탭에서 CSV로 한꺼번에 조사합니다. 양식은 **예시 CSV 저장**으로 받습니다. 결과는 엑셀 파일(.xlsx)이나 CSV로 저장할 수 있습니다.
-한 편에서 오류가 나도 나머지는 계속 조사합니다. Aside가 꺼지는 것처럼 계속할 수 없는 문제가 생기면 멈추고, 남은 논문만 CSV로 저장해 이어서 조사할 수 있습니다.
+![조사 결과 화면. 왼쪽에는 항목, 오른쪽에는 고른 항목의 근거 문장과 주소가 있다](docs/window.png)
 
-설정(`pubfinder.local.toml`)과 결과(`pubfinder-runs`)는 exe와 같은 폴더에 저장됩니다. 새 버전으로 바꿀 때 함께 옮기면 그대로 이어서 쓸 수 있습니다.
-exe 폴더에 쓸 수 없으면 `%LOCALAPPDATA%\pubfinder`에 저장됩니다.
+지어낸 논문으로 만든 화면입니다.
+
+여러 편은 **여러 편 조사**에서 CSV 파일로 한꺼번에 조사합니다. 양식은 **예시 파일 받기**로 받습니다. 결과는 엑셀 파일(.xlsx)이나 CSV로 저장할 수 있습니다.
+한 편에서 오류가 나도 나머지는 계속 조사합니다. Aside가 꺼지는 것처럼 계속할 수 없는 문제가 생기면 멈추고, 남은 논문은 같은 화면에서 이어서 조사할 수 있습니다. 창을 닫거나 PC가 꺼져도 남은 논문은 다음에 **여러 편 조사**에서 이어서 할 수 있습니다.
+
+설정(`pubfinder.local.toml`)과 결과(`pubfinder-runs`)는 `%LOCALAPPDATA%\pubfinder`에 저장됩니다. 0.4.0부터는 새 버전을 폴더째 바꿔도 그대로 이어집니다.
+
+**0.3 버전을 쓰던 경우 예전 폴더를 먼저 지우지 마세요.** 0.3의 설정과 결과는 예전 `pubfinder` 폴더 안에 있습니다.
+새 버전을 처음 켠 화면에서 **전에 쓰던 기록 가져오기**를 누르고 그 폴더를 골라 복사한 뒤에 지우세요. 이미 **시작하기**를 눌렀다면 **설정 → 전에 쓰던 기록 → 가져오기**에서 지난 결과만 가져올 수 있습니다.
 
 ## 명령줄로 쓰기
 
@@ -74,15 +81,15 @@ python -m pubfinder search --config pubfinder.local.toml --title "논문명" --v
 | 옵션 | 설명 |
 | --- | --- |
 | `--year` | 발표 연도. 연도를 알 수 없으면 개최국과 국내·국제 구분은 확인하지 않습니다 |
-| `--no-confirmation` | 한쪽만 찾은 항목의 추가 확인 생략 |
-| `--fallback-model` | 사용량 한도나 잔액 부족으로 모델을 쓸 수 없을 때 대신 쓸 모델 |
+| `--no-confirmation` | 한 조사에서만 찾은 항목의 추가 확인 생략 |
+| `--fallback-model` | 사용량 한도, 잔액 부족, 연결 문제로 모델을 쓸 수 없을 때 대신 쓸 모델 |
 | `--research-timeout` | 조사 세션 하나의 제한 시간(초, 기본 1200) |
 | `--json` | 결과를 JSON으로 출력 |
 
 옵션은 설정 파일에도 적을 수 있습니다. 쓸 수 있는 키는 [config.py](src/pubfinder/config.py)에 있습니다.
 종료 코드는 0(조사 완료), 1(조사 실패), 2(입력·설정 오류)입니다.
 
-exe로도 같은 명령을 쓸 수 있습니다.
+exe로도 같은 명령을 쓸 수 있습니다. 설정 파일을 주지 않으면 창에서 정한 설정을 쓰고, 결과도 창의 **지난 결과**에 나옵니다.
 
 ```powershell
 Start-Process -Wait -NoNewWindow .\pubfinder.exe -ArgumentList 'check-aside','--with-exec'
@@ -107,7 +114,7 @@ Start-Process -Wait -NoNewWindow .\pubfinder.exe -ArgumentList 'check-aside','--
 | `not_verified` | 확인된 것 없음 | 확인한 항목 없음 |
 | `not_found` | 찾지 못함 | 논문을 찾지 못함(발표하지 않았다는 뜻은 아님) |
 | `blocked` | 접근 막힘 | 사이트 접근이 막힘 |
-| `failed` | 끝내지 못함, 취소함 | 조사를 끝내지 못함 |
+| `failed` | 시간이 넘음 같은 까닭, 멈춤 | 조사를 끝내지 못함 |
 
 - **조사 항목:** 행사명, 시작일, 종료일, 주관, 장소, 개최국, 국내·국제 구분, 발표일, 한글 제목, 영문 제목, 저자, 세션, 발표 시각
 - **확인**은 따로 한 두 조사의 값이 같다는 뜻이고, **원문 확인**은 근거 페이지를 다시 열었을 때 그 문장이 실제로 있었다는 뜻입니다.
@@ -129,17 +136,18 @@ Start-Process -Wait -NoNewWindow .\pubfinder.exe -ArgumentList 'check-aside','--
 
 ## 문제 해결
 
-| 메시지 | 해결 방법 |
+| 오류 코드 | 해결 방법 |
 | --- | --- |
 | `aside_not_running`, `aside_browser_unavailable` | Aside 앱을 켜거나 다시 시작 |
 | `aside_daemon_unresponsive`, `aside_daemon_version_mismatch`, `session_connection` | Aside를 트레이까지 완전히 종료한 뒤 다시 실행 |
 | `aside_account_not_signed_in` | `aside login` 실행 |
-| `aside_executable_missing` | Aside CLI를 설치하거나 설정에 경로 입력 |
-| `out_of_credit` | 모델 공급자 잔액을 충전하거나 대체 모델 지정 |
+| `aside_executable_missing` | Aside CLI를 설치하거나 설정의 'Aside 위치'에서 선택 |
+| `out_of_credit` | 모델 공급자 잔액을 충전하거나 설정의 '못 쓸 때 대신 쓸 모델' 지정 |
 | `research_unavailable` | 모델 연결과 사용량 한도 확인 |
 | `incomplete` | 제한 시간을 늘려 다시 실행 |
 | `instructions_unreadable` | 설정 파일 `[aside]`에 `instructions_file = false` 추가 |
 | `result_missing`, `invalid_result`, `research_not_started`, `unexpected_error` | 다시 실행 |
+| `Failed to load Python DLL` | 압축을 모두 푼 뒤 `pubfinder` 폴더 안의 `pubfinder.exe`를 실행 |
 
 ## 주의할 점
 
@@ -152,7 +160,7 @@ Start-Process -Wait -NoNewWindow .\pubfinder.exe -ArgumentList 'check-aside','--
 
 ```powershell
 python -X utf8 -B -m unittest discover -s tests -t .   # 시험(네트워크·Aside 불필요)
-python scripts/build_exe.py                             # dist/에 exe와 zip 생성(Python 3.11.9)
+python scripts/build_exe.py                             # dist/에 pubfinder 폴더와 zip 생성(Python 3.11.9)
 ```
 
 문서: [채택 규칙](docs/adoption-rules.md) · [Aside 연동](docs/aside-interface.md)

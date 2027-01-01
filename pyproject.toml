@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pubfinder"
-version = "0.3.4"
+version = "0.4.0"
 description = "논문명·학술대회명·저자명으로 학술대회 발표 정보를 두 번 따로 조사하고 근거를 다시 열어 대조한다"
 readme = "README.md"
 authors = [{ name = "Seongjin Bae", email = "sjbae7@etri.re.kr" }]
@@ -21,6 +21,9 @@ pubfinder-app = "pubfinder.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+"pubfinder.desktop" = ["fonts/*"]
 
 [tool.ruff]
 line-length = 120

@@ -44,6 +44,7 @@
 | 접점 | 쓰는 곳 | 공개 문서 |
 | --- | --- | --- |
 | `%LOCALAPPDATA%\Aside\User Data\lockfile`(앱이 켜져 있는 동안 다른 프로그램이 열지 못한다) | 앱이 켜져 있는지 보기(0.3.2부터) | 아니오 |
+| 시작 메뉴의 `Aside.lnk` | 창에서 'Aside 켜기'를 눌렀을 때 앱 켜기(0.4.0부터) | 아니오 |
 | 세션 폴더 `<홈>/u/<번호>/sessions/<날짜>_<세션ID>/` | 결과 파일·세션 기록 찾기 | 아니오 |
 | 세션 폴더의 `messages.jsonl`(role, model, provider, usage, stopReason, errorMessage, content) | 1.x: 모델 확인, 사용량, 오류 분류, 대조 답, 잔액 부족 판정 | 아니오 |
 | 계정 폴더 `state.db`의 `session_turns`(final_assistant_message, token_usage, aborted_at, abort_reason) | 2.x: 사용량·비용, 실제 응답 모델 | 아니오 |

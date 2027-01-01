@@ -16,7 +16,7 @@ from .. import xlsx
 from ..fields import COUNTRY_CODE_KEY
 from ..files import replace_file
 from ..present import VALUE_TEXT, FieldView, Quote, cost_of, field_views, notices, state_of
-from .labels import EFFORT_LABELS, problem_text, run_time
+from .words import EFFORT_LABELS, problem_text, run_time
 
 Results = Iterable[tuple[str, dict]]
 

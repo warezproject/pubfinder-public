@@ -12,10 +12,20 @@ from pathlib import Path
 from typing import Callable, Iterator
 
 from .. import __version__
+from ..aside.client import AsideClient
 from ..query import make_query
 from .export import save
-from .jobs import Job, JobManager
-from .storage import SAMPLE_CSV, Store, batch_csv, parse_batch_csv, recent_usage
+from .jobs import LEFT, Job, JobManager
+from .storage import (
+    SAMPLE_CSV,
+    Brought,
+    OldRecords,
+    Store,
+    batch_csv,
+    old_records,
+    parse_batch_csv,
+    recent_usage,
+)
 
 
 class BatchError(ValueError):
@@ -38,10 +48,12 @@ def split_authors(text: str | list[str]) -> list[str]:
 
 
 class Controller:
-    def __init__(self, store: Store, jobs: JobManager, *, opener: Callable[[Path], None] = _default_opener) -> None:
+    def __init__(self, store: Store, jobs: JobManager, *, opener: Callable[[Path], None] = _default_opener,
+                 old_folders: tuple[Path, ...] = ()) -> None:
         self.store = store
         self.jobs = jobs
         self.opener = opener
+        self.old_folders = old_folders  # 예전 판의 설정과 결과가 있을 수 있는 폴더
 
     # 상태·설정 -------------------------------------------------------------------------------------------------
 
@@ -49,9 +61,42 @@ class Controller:
         return {"version": __version__, "data_dir": str(self.store.data_dir), "runs_dir": str(self.store.runs_dir),
                 "settings": self.store.settings_view(), "busy": self.jobs.busy()}
 
-    def save_settings(self, values: dict) -> dict:
+    def save_settings(self, values: dict) -> None:
         self.store.save_settings(values)
-        return self.store.settings_view()
+
+    def old_records(self, folder: Path | None = None) -> OldRecords | None:
+        """가져올 예전 기록. 폴더를 주지 않으면 처음 켰을 때만(설정도 결과도 없을 때) 정해 둔 폴더에서 찾는다."""
+        if folder is not None:
+            return old_records(folder)
+        if self.store.config_path.is_file() or self.store.list_results():
+            return None
+        return next(filter(None, map(old_records, self.old_folders)), None)
+
+    def bring(self, folder: Path) -> Brought:
+        return self.store.bring(folder)
+
+    def aside(self) -> str:
+        """Aside가 켜져 있으면 open, 꺼져 있으면 closed, 없으면 missing, 브라우저만 있고 CLI가 없으면 no_cli, 알 수 없으면 unknown.
+
+        CLI를 부르지 않아 가볍다.
+        """
+        settings = self.store.settings()
+        if os.name != "nt" or settings.launcher or settings.host != "local" or settings.autostart or not settings.daemon_guard:
+            return "unknown"
+        client = AsideClient(settings)
+        if not client.installed():
+            return "no_cli" if self.aside_app() is not None else "missing"
+        return "open" if client.app_already_open() else "closed"
+
+    def aside_app(self) -> Path | None:
+        """시작 메뉴에 있는 Aside의 바로 가기. 없으면 None."""
+        folders = (Path(os.environ[name]) / "Microsoft/Windows/Start Menu/Programs" for name in ("APPDATA", "ProgramData") if os.environ.get(name))
+        return next((folder / "Aside.lnk" for folder in folders if (folder / "Aside.lnk").is_file()), None)
+
+    def open_aside(self) -> None:
+        """시작 메뉴에서 누른 것처럼 Aside를 켠다. 사용자가 단추를 눌렀을 때만 부른다."""
+        if (app := self.aside_app()) is not None:
+            self.opener(app)
 
     # 작업 -----------------------------------------------------------------------------------------------------
 
@@ -63,12 +108,12 @@ class Controller:
                "year": str(year or "").strip()}
         return self.jobs.submit_queries([row], "search")
 
-    def submit_batch(self, csv_text: str) -> tuple[Job, list[str]]:
+    def submit_batch(self, csv_text: str, opened: float = 0.0) -> tuple[Job, list[str]]:
         rows, errors = parse_batch_csv(csv_text)
         if not rows:
             raise BatchError("조사할 줄이 없습니다", errors)
         self.store.settings().check()
-        return self.jobs.submit_queries(rows, "batch"), errors
+        return self.jobs.submit_queries(rows, "batch", opened), errors
 
     def submit_check(self, *, with_exec: bool) -> Job:
         return self.jobs.submit_check(with_exec=with_exec)
@@ -80,8 +125,14 @@ class Controller:
     def cancel(self, job_id: str) -> bool:
         return self.jobs.cancel(job_id)
 
-    def busy(self) -> bool:
-        return self.jobs.busy()
+    def retry(self, job_id: str) -> bool:
+        """여러 건 조사에서 결과를 얻지 못한 논문만 이어서 조사한다."""
+        self.store.settings().check()
+        return self.jobs.retry(job_id)
+
+    def unfinished(self) -> set[str]:
+        """끝나지 않은 작업의 종류(search, batch, check)."""
+        return self.jobs.unfinished()
 
     def shutdown(self, timeout: float = 60.0) -> None:
         """대기열을 멈추고, 진행 중이던 조사가 자기 Aside 세션을 멈추고 끝날 때까지 기다린다.
@@ -90,6 +141,10 @@ class Controller:
         """
         self.jobs.stop()
         self.jobs.join(timeout)
+
+    def left_running(self) -> bool:
+        """`shutdown`을 부른 뒤에도 Aside 세션이 남아 있을 수 있는가."""
+        return self.jobs.left_running()
 
     # 결과 -----------------------------------------------------------------------------------------------------
 
@@ -119,7 +174,7 @@ class Controller:
         """여러 건 조사에서 결과를 얻지 못한 논문(끝내지 못함, 취소함, 조사 안 함)."""
         job = self.jobs.get(job_id)
         return [{"title": item.title, "venue": item.venue, "authors": item.authors, "year": item.year}
-                for item in (job.items if job else []) if item.state in {"failed", "cancelled", "skipped"}]
+                for item in (job.items if job else []) if item.state in LEFT]
 
     def save_leftover(self, job_id: str, path: str | Path) -> int:
         """결과를 얻지 못한 논문만 담은 CSV. 여러 건 조사에서 그대로 다시 고를 수 있다."""

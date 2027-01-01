@@ -44,7 +44,9 @@ RESEARCH_KEYS = {"korean_place_as_korea": bool, "excluded_domains": list, "run_d
                  "keep_captures": bool, "confirmation": bool}
 
 
-def _typed(section: str, values: dict, schema: dict[str, type]) -> dict[str, Any]:
+def _typed(section: str, values: Any, schema: dict[str, type]) -> dict[str, Any]:
+    if not isinstance(values, dict):
+        raise SettingsError(f"설정 파일 [{section}]의 꼴이 틀렸습니다")
     unknown = sorted(set(values) - set(schema))
     if unknown:
         raise SettingsError(f"설정 파일 [{section}]에 모르는 키가 있습니다: {', '.join(unknown)}")
@@ -71,12 +73,12 @@ def load(path: str | Path | None) -> tuple[dict[str, Any], dict[str, Any]]:
         data = tomllib.loads(file.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
         raise SettingsError(f"설정 파일이 없습니다: {file}") from exc
-    except tomllib.TOMLDecodeError as exc:
+    except ValueError as exc:  # 문법 오류, UTF-8이 아닌 파일
         raise SettingsError(f"설정 파일을 읽지 못했습니다: {exc}") from exc
     unknown = sorted(set(data) - {"aside", "research"})
     if unknown:
         raise SettingsError(f"설정 파일에 모르는 절이 있습니다: {', '.join(unknown)}")
-    aside = _typed("aside", data.get("aside") or {}, ASIDE_KEYS)
+    aside = _typed("aside", data.get("aside", {}), ASIDE_KEYS)
     if not aside.get("executable"):
         aside.pop("executable", None)
-    return aside, _typed("research", data.get("research") or {}, RESEARCH_KEYS)
+    return aside, _typed("research", data.get("research", {}), RESEARCH_KEYS)

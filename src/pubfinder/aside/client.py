@@ -240,11 +240,15 @@ class AsideClient:
             time.sleep(0.2)
         _leftovers[:] = [thread for thread in _leftovers if thread.is_alive()]
 
+    def installed(self) -> bool:
+        """실행할 수 있는 CLI가 있으면 참. 경로를 적었거나, 이름만 적어 PATH에서 찾는다."""
+        return Path(self.settings.executable).is_file() or shutil.which(self.settings.executable) is not None
+
     def app_already_open(self) -> bool:
         """이 PC의 Aside 앱이 이미 켜져 있으면 참. 이때 앱을 또 실행하면 새 창이 열린다."""
         settings = self.settings
         return (settings.daemon_guard and os.name == "nt" and settings.host == "local" and not settings.launcher
-                and Path(settings.executable).is_file() and _browser_open())
+                and self.installed() and _browser_open())
 
     def daemon_stuck(self) -> bool:
         """앱은 켜져 있는데 데몬이 준비되지 않았으면 참. 앱이 꺼져 있으면 막지 않는다."""
@@ -324,7 +328,7 @@ class AsideClient:
 
     def _preflight(self, cancel: Any) -> dict[str, Any]:
         settings = self.settings
-        if not settings.launcher and not Path(settings.executable).is_file() and shutil.which(settings.executable) is None:
+        if not settings.launcher and not self.installed():
             return {"status": "unavailable", "reason": "aside_executable_missing"}
         version = self.version(cancel)
         if not version:

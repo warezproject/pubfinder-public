@@ -94,14 +94,24 @@ class StopTests(unittest.TestCase):
     """조사를 취소한 뒤 Aside 세션이 혼자 남아 사용료를 쓰지 않는지."""
 
     def cancelled(self, *, session_delay: float = 0.0, stop_failures: int = 0) -> tuple[dict, list[str], int]:
-        """조사를 시작하고 0.5초 뒤에 취소한다. (결과, 중지한 세션 번호, 띄운 세션 수)."""
+        """세션 두 개가 뜬 뒤에 취소한다. (결과, 중지한 세션 번호, 띄운 세션 수)."""
         scene = {**scenes.default_scene(), "stop_failures": stop_failures}
         for role in ("primary", "review"):
             scene["exec"][role].update(sleep=30, session_delay=session_delay)
 
+        def press() -> None:
+            deadline = time.monotonic() + 20  # 바쁜 컴퓨터에서는 가짜 Aside가 뜨는 데도 몇 초가 걸린다.
+            launched = 0
+            while launched < 2 and time.monotonic() < deadline:
+                time.sleep(0.05)
+                with contextlib.suppress(ValueError):  # 아직 다 적지 않은 기록
+                    launched = sum(call[:1] == ["exec"] for call in calls())
+            time.sleep(0.3)
+            runner.cancel.set()
+
         def progress(text: str) -> None:
             if "1차·2차" in text:
-                threading.Timer(0.5, runner.cancel.set).start()
+                threading.Thread(target=press, daemon=True).start()
 
         with scenes.fake_aside(scene) as (settings, root, calls), mock.patch.object(client, "CANCEL_EXIT_SECONDS", 0.5):
             runner = Run(h.make_test_query(), settings, RunOptions(out_dir=root / "runs"), resolve=scenes.fake_resolve,
@@ -171,6 +181,11 @@ class AbandonTests(unittest.TestCase):
             self.assertEqual(runner.abandon("다른 까닭")["reason"], "cancelled")
             saved = json.loads((runner.dir / "result.json").read_text(encoding="utf-8"))
             self.assertEqual(saved["reason"], first["reason"])  # 이미 남긴 결과는 바꾸지 않는다.
+            path = runner.dir / "result.json"
+            path.unlink()
+            with mock.patch("pubfinder.runner.json.dump", side_effect=OSError(28, "No space left on device")):
+                runner.abandon("다른 까닭")
+            self.assertFalse(path.exists())  # 디스크가 가득 차면 빈 파일을 남기지 않는다.
 
     def test_ctrl_c_leaves_a_cancelled_result(self):
         with scenes.fake_aside(scenes.default_scene()) as (settings, root, _), \

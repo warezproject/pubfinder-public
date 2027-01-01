@@ -13,6 +13,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, wait
 from dataclasses import fields as dataclass_fields
 from pathlib import Path
 from typing import Any
@@ -103,11 +105,17 @@ def _check(args: argparse.Namespace) -> int:
     except SettingsError as exc:
         print(f"설정 오류: {exc}", file=sys.stderr)
         return 2
-    try:
-        report = check_aside(settings, with_exec=args.with_exec, out_dir=Path(args.out or "pubfinder-runs") / "check")
-    except KeyboardInterrupt:
-        print("점검을 중단했습니다.", file=sys.stderr)
-        return 1
+    cancel = threading.Event()
+    with ThreadPoolExecutor(1) as pool:  # 다른 스레드에서 돌려, Ctrl+C를 눌러도 띄운 세션을 멈춘 뒤에 끝낸다.
+        job = pool.submit(check_aside, settings, with_exec=args.with_exec, out_dir=Path(args.out or "pubfinder-runs") / "check", cancel=cancel)
+        try:
+            while not job.done():
+                wait([job], timeout=0.2)
+            report = job.result()
+        except KeyboardInterrupt:
+            cancel.set()
+            print("점검을 중단합니다.", file=sys.stderr)
+            return 1
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0 if report["ok"] else 1
 
